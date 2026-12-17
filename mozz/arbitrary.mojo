@@ -33,7 +33,7 @@ Custom types:
     ```
 """
 
-from std.memory import alloc
+from std.memory import Layout, alloc
 
 from .rng import Xoshiro256
 
@@ -579,7 +579,7 @@ struct Gen[T: ImplicitlyCopyable]:
             comptime assert (
                 False
             ), "Gen[T]: unsupported T; write a FuzzableXXX helper"
-        return alloc[Self.T](1)[]
+        return alloc(Layout[Self.T](length=1)).unsafe_leak()[]
 
     @staticmethod
     def minimize(value: Self.T) -> List[Self.T]:
