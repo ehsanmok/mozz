@@ -245,7 +245,8 @@ def _zero_pad(n: Int, width: Int) -> String:
     """
     var s = String(n)
     while s.byte_length() < width:
-        s = "0" + s
+        var next = "0" + s
+        s = next^
     return s
 
 
@@ -262,7 +263,7 @@ def _validate_shell_path(path: String) raises:
     Raises:
         Error: If the path contains a single-quote character.
     """
-    if path.find("'") >= 0:
+    if "'" in path:
         raise Error(
             "mozz: path contains single quote which is unsafe for shell"
             " quoting: "
