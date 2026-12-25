@@ -25,7 +25,6 @@ from std.ffi import c_int, external_call
 from std.memory import unsafe_memcpy
 from std.os import setenv
 from std.sys import CompilationTarget
-from std.sys import CompilationTarget
 from std.time import perf_counter_ns, sleep
 
 comptime SharedPointer = Pointer[UInt8, MutUntrackedOrigin]
@@ -236,6 +235,36 @@ def _kill_child(pid: Int) raises -> _WaitStatus:
     return _wait_child(pid)
 
 
+def _pause_child(pid: Int) raises -> _WaitStatus:
+    """Stop a child so that what it shares can be read at rest.
+
+    Returns:
+        A status that is `done` if the child ended before it could be stopped.
+    """
+    comptime WUNTRACED = 2
+    comptime STOPPED = 0x7F
+    comptime SIGSTOP = 17 if CompilationTarget.is_macos() else 19
+    _ = external_call["kill", c_int](c_int(pid), c_int(SIGSTOP))
+    while True:
+        var status = c_int(0)
+        var got = Int(
+            external_call["waitpid", c_int](
+                c_int(pid), Pointer(to=status), c_int(_WNOHANG | WUNTRACED)
+            )
+        )
+        if got == pid:
+            return _WaitStatus(Int(status) & 0xFF != STOPPED, Int(status))
+        if got < 0:
+            raise Error("mozz: lost track of a child process")
+        sleep(0.00002)
+
+
+def _resume_child(pid: Int):
+    """Continue a child stopped by `_pause_child`."""
+    comptime SIGCONT = 19 if CompilationTarget.is_macos() else 18
+    _ = external_call["kill", c_int](c_int(pid), c_int(SIGCONT))
+
+
 def _silence_output():
     """Point stdout and stderr at /dev/null.
 
@@ -345,6 +374,17 @@ struct Outcome(Copyable, Writable):
 comptime _MESSAGE_CAP = 1 << 16
 
 
+def _ends_with_mojo(text: Span[UInt8, _], end: Int) -> Bool:
+    """Return `True` if `.mojo` comes right before index `end`."""
+    comptime suffix = ".mojo".as_bytes()
+    if end < len(suffix):
+        return False
+    for i in range(len(suffix)):
+        if text[end - len(suffix) + i] != suffix[i]:
+            return False
+    return True
+
+
 def _abort_message(output: String, signal: Int) -> String:
     """Pick the line that explains a crash out of what the child printed.
 
@@ -402,9 +442,10 @@ def run_isolated(
 
     _ = external_call["close", c_int](ends[1])
     var captured = List[UInt8]()
-    var timed_out = _drain(ends[0], pid, timeout_ms, captured)
+    var ended = _wait_for_result(ends[0], pid, timeout_ms, captured)
     _ = external_call["close", c_int](ends[0])
-    var status = _wait_child(pid)
+    var status = ended[0]
+    var timed_out = ended[1]
     var output = String(from_utf8_lossy=captured)
 
     if shared.load(0) == 1:
@@ -422,12 +463,15 @@ def run_isolated(
     return Outcome(.ABORTED, message^, output^)
 
 
-def _drain(
+def _wait_for_result(
     fd: c_int, pid: Int, timeout_ms: Int, mut captured: List[UInt8]
-) raises -> Bool:
-    """Read a pipe until the child closes it, killing the child if it is late.
+) raises -> Tuple[_WaitStatus, Bool]:
+    """Read what a child prints until it ends, killing it if it is late.
 
     Reading has to keep pace with the child: one that fills the pipe blocks.
+    The end of the pipe and the end of the child are separate events. A child
+    may close its output and go on, or leave behind a process that holds the
+    pipe open.
 
     Args:
         fd:         Read end of the pipe.
@@ -436,32 +480,63 @@ def _drain(
         captured:   Receives up to 1 MB of output.
 
     Returns:
-        Whether the child was killed for running late.
+        How the child ended, and whether it was killed for running late.
     """
-    comptime POLL_IN = 1
-    var start = perf_counter_ns()
+    comptime CHECK_NS = 50_000_000
+    var start = Int(perf_counter_ns())
+    var deadline = start + timeout_ms * 1_000_000 if timeout_ms > 0 else Int.max
+    var next_check = start + CHECK_NS
     var chunk = List[UInt8](length=4096, fill=0)
-    var killed = False
+    var is_open = True
+    var nap = 0.00002
     while True:
-        # struct pollfd { int fd; short events; short revents; }
-        var request = UInt64(UInt32(fd)) | (UInt64(POLL_IN) << 32)
-        var wait = 1000
-        if timeout_ms > 0 and not killed:
-            var spent = Int((perf_counter_ns() - start) // 1_000_000)
-            wait = max(0, timeout_ms - spent)
-        var ready = external_call["poll", c_int](
-            Pointer(to=request), UInt(1), c_int(wait)
-        )
-        if ready > 0:
-            var got = external_call["read", Int](
-                fd, chunk.unsafe_ptr(), len(chunk)
-            )
-            if got <= 0:
-                return killed
-            if len(captured) < (1 << 20):
-                captured.extend(Span(chunk)[:got])
-        elif timeout_ms > 0 and not killed:
-            var spent = Int((perf_counter_ns() - start) // 1_000_000)
-            if spent >= timeout_ms:
-                _ = external_call["kill", c_int](c_int(pid), c_int(_SIGKILL))
-                killed = True
+        var now = Int(perf_counter_ns())
+        if now >= deadline:
+            var status = _kill_child(pid)
+            _read_rest(fd, chunk, captured)
+            return (status, True)
+        if not is_open or now >= next_check:
+            var status = _poll_child(pid)
+            if status.done:
+                _read_rest(fd, chunk, captured)
+                return (status, False)
+            next_check = now + CHECK_NS
+        if not is_open:
+            sleep(nap)
+            nap = min(nap * 2, 0.002)
+            continue
+        var wait_ns = min(deadline, next_check) - now
+        if _poll_pipe(fd, (wait_ns + 999_999) // 1_000_000):
+            is_open = _read_chunk(fd, chunk, captured)
+
+
+def _poll_pipe(fd: c_int, wait_ms: Int) -> Bool:
+    """Wait until a pipe has data or is closed."""
+    comptime POLL_IN = 1
+    # struct pollfd { int fd; short events; short revents; }
+    var request = UInt64(UInt32(fd)) | (UInt64(POLL_IN) << 32)
+    var ready = external_call["poll", c_int](
+        Pointer(to=request), UInt(1), c_int(wait_ms)
+    )
+    return ready > 0
+
+
+def _read_chunk(
+    fd: c_int, mut chunk: List[UInt8], mut captured: List[UInt8]
+) -> Bool:
+    """Read once from a pipe; returns whether it is still open."""
+    var got = external_call["read", Int](fd, chunk.unsafe_ptr(), len(chunk))
+    if got <= 0:
+        return False
+    if len(captured) < (1 << 20):
+        captured.extend(Span(chunk)[:got])
+    return True
+
+
+def _read_rest(fd: c_int, mut chunk: List[UInt8], mut captured: List[UInt8]):
+    """Read what a finished child left in the pipe, without waiting for other
+    processes that may hold it open."""
+    # Bounded, because such a process may also keep writing.
+    for _ in range(256):
+        if not _poll_pipe(fd, 0) or not _read_chunk(fd, chunk, captured):
+            return

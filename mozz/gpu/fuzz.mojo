@@ -21,8 +21,11 @@ from ..runner import (
     FuzzConfig,
     FuzzReport,
     _Progress,
+    _load_seeds,
     _save_crash,
+    _save_results,
     _update_saved,
+    _warn,
 )
 from ..show import counted
 from .draws import Draws
@@ -124,10 +127,7 @@ def run_fuzz[
     var known = Corpus.default()
     for seed in seeds:
         _ = known.insert(Span(seed))
-    if config.corpus_dir and exists(config.corpus_dir):
-        var loaded = Corpus.load(config.corpus_dir)
-        for i in range(loaded.size()):
-            _ = known.insert(loaded.view(i))
+    _load_seeds(config, known)
 
     var report = FuzzReport(resolve_seed(config.seed))
     var pool = _Pool[size](device)
@@ -176,6 +176,7 @@ def run_fuzz[
                     String("the target returned ", -1 - code),
                     input^,
                 )
+                crash._options = String(", size=", size)
                 if config.crash_dir:
                     crash.path = _save_crash(crash, config)
                 crash.hits = 0  # counted below
@@ -209,27 +210,24 @@ def run_fuzz[
 
     var probe = _Runner(device, size)
     for ref crash in report.crashes:
-        if config.minimize:
-            var wanted = probe.run[target](crash.input)
+        try:
+            if config.minimize:
+                var wanted = probe.run[target](crash.input)
 
-            def fails(
-                data: List[UInt8],
-            ) raises {mut probe, var wanted} -> Bool:
-                return probe.run[target](data) == wanted
+                def fails(
+                    data: List[UInt8],
+                ) raises {mut probe, var wanted} -> Bool:
+                    return probe.run[target](data) == wanted
 
-            if wanted < 0:
-                crash.input = ddmin(crash.input, fails, max_checks=2_000)
-            else:
-                crash.reproducible = False
-        if crash.path:
-            _update_saved(crash, config.crash_dir)
-    if config.verbose:
-        print(report)
-    if config.report_file:
-        with open(config.report_file, "w") as f:
-            f.write(report, "\n")
-    if config.corpus_dir:
-        known.save(config.corpus_dir)
+                if wanted < 0:
+                    crash.input = ddmin(crash.input, fails, max_checks=2_000)
+                else:
+                    crash.reproducible = False
+            if crash.path:
+                _update_saved(crash, config.crash_dir)
+        except e:
+            _warn(config, "minimize a crash", e)
+    _save_results(config, report, known)
     return report^
 
 
@@ -247,7 +245,8 @@ def replay[
         ctx:  Device to use; the default accelerator if omitted.
 
     Raises:
-        Error: Listing every input that still fails.
+        Error: Listing every input that still fails, or if a file is longer
+            than `size`.
     """
     var files: List[String]
     if isdir(path):
@@ -259,7 +258,18 @@ def replay[
     var runner = _Runner(ctx.value() if ctx else DeviceContext(), size)
     var failures = String()
     for file in files:
-        var code = runner.run[target](_read_file(file))
+        var input = _read_file(file)
+        if len(input) > size:
+            raise Error(
+                "mozz: ",
+                file,
+                " has ",
+                len(input),
+                " bytes; replay it with size=",
+                len(input),
+                " or more",
+            )
+        var code = runner.run[target](input)
         if code < 0:
             failures += String("\n  ", file, ": the target returned ", code)
     if failures:
@@ -477,7 +487,9 @@ struct _Runner(Movable):
 
     def run[target: DeviceTarget](mut self, input: List[UInt8]) raises -> Int:
         """Return what the target returns for `input`."""
-        var length = min(len(input), self.size)
+        var length = len(input)
+        if length > self.size:
+            raise Error("mozz: input is longer than size=", self.size)
         with self.bytes.map_to_host() as host:
             for i in range(length):
                 host[i] = input[i]

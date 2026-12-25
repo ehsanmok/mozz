@@ -37,12 +37,16 @@ from .corpus import (
     _zero_pad,
 )
 from .isolate import (
+    Outcome,
     OutcomeKind,
     SharedMemory,
+    _ends_with_mojo,
     _exit_child,
     _fork,
     _kill_child,
+    _pause_child,
     _poll_child,
+    _resume_child,
     _silence_output,
     run_isolated,
 )
@@ -167,7 +171,10 @@ struct Crash(Copyable, Writable):
     """Where the input was saved; empty if it was not."""
     var reproducible: Bool
     """Whether the input fails on its own. `False` means the failure needed
-    state left behind by earlier inputs."""
+    state left behind by earlier inputs, or that a slow input was in time when
+    run again."""
+    var _options: String
+    """What `replay` needs besides the path to see the same failure."""
 
     @doc_hidden
     def __init__(
@@ -180,6 +187,7 @@ struct Crash(Copyable, Writable):
         self.hits = 1
         self.path = ""
         self.reproducible = True
+        self._options = ""
 
     def write_to(self, mut writer: Some[Writer]):
         """Write the message, the input and where it was saved.
@@ -196,15 +204,20 @@ struct Crash(Copyable, Writable):
         writer.write("\n[mozz]   hits:   ", self.hits)
         if not self.reproducible:
             writer.write(
-                "\n[mozz]   note:   does not fail on its own; the target keeps"
-                " state between inputs"
+                "\n[mozz]   note:   ",
+                "finished in time when run again" if self.kind
+                == .TIMED_OUT else (
+                    "does not fail on its own; the target keeps state between"
+                    " inputs"
+                ),
             )
         if self.path:
-            var call = "replay[target](" if self.kind == .DEVICE else (
-                "replay(target, "
-            )
             writer.write("\n[mozz]   saved:  ", self.path)
-            writer.write("\n[mozz]   replay: ", call, '"', self.path, '")')
+            writer.write("\n[mozz]   replay: replay")
+            if self.kind == .DEVICE:
+                writer.write("[target", self._options, ']("', self.path, '")')
+            else:
+                writer.write('(target, "', self.path, '"', self._options, ")")
 
 
 def write_bytes_literal(
@@ -347,6 +360,8 @@ struct _Campaign(Copyable):
             return
         self.crash_keys[key] = len(self.report.crashes)
         var crash = Crash(kind, message, List[UInt8](input))
+        if kind == .TIMED_OUT:
+            crash._options = String(", timeout_ms=", config.timeout_ms)
         if config.crash_dir:
             crash.path = _save_crash(crash, config)
         self.report.crashes.append(crash^)
@@ -552,17 +567,6 @@ def _length_bucket(n: Int) -> UInt64:
         A bucket index below 64.
     """
     return UInt64(0) if n == 0 else UInt64(64 - count_leading_zeros(UInt64(n)))
-
-
-def _ends_with_mojo(text: Span[UInt8, _], end: Int) -> Bool:
-    """Return `True` if `.mojo` comes right before index `end`."""
-    comptime suffix = ".mojo".as_bytes()
-    if end < len(suffix):
-        return False
-    for i in range(len(suffix)):
-        if text[end - len(suffix) + i] != suffix[i]:
-            return False
-    return True
 
 
 def _message_key(text: Span[UInt8, _]) -> UInt64:
@@ -779,18 +783,13 @@ def _restore_rng(link: _Link, mut state: _Campaign):
 
 def _run_one(
     target: Some[def(List[UInt8]) raises], input: List[UInt8], timeout_ms: Int
-) raises -> type_of(run_isolated(_nothing)):
+) raises -> Outcome:
     """Run a single input in its own child."""
 
     def body() raises {imm target, imm input}:
         target(input)
 
     return run_isolated(body, timeout_ms=timeout_ms)
-
-
-def _nothing() raises:
-    """Do nothing; names `run_isolated`'s return type."""
-    pass
 
 
 def _supervise(
@@ -801,8 +800,30 @@ def _supervise(
 ) raises:
     """Drive every worker to the end of its campaign."""
     var links = List[_Link]()
-    for i in range(len(states)):
+    for _ in range(len(states)):
         links.append(_Link(config.max_input_len))
+    try:
+        _drive(target, states, links, config, progress)
+    except e:
+        # Leave no worker behind to run on without a reader.
+        for i in range(len(links)):
+            if links[i].pid > 0:
+                try:
+                    _ = _kill_child(links[i].pid)
+                except:
+                    pass
+        raise e^
+
+
+def _drive(
+    target: Some[def(List[UInt8]) raises],
+    mut states: List[_Campaign],
+    mut links: List[_Link],
+    config: FuzzConfig,
+    mut progress: _Progress,
+) raises:
+    """Start the workers and restart each one until its runs are done."""
+    for i in range(len(states)):
         _launch(target, states[i], config, links[i], progress)
 
     var active = len(states)
@@ -817,14 +838,20 @@ def _supervise(
             var status = _poll_child(link.pid)
             var hung = False
             if not status.done and config.timeout_ms > 0:
-                hung = _is_hung(link, config.timeout_ms)
-                if hung:
-                    status = _kill_child(link.pid)
-                    # It may have finished between the check and the signal.
-                    hung = status.signal() == 9
+                if _is_hung(link, config.timeout_ms):
+                    # The input may finish right now, so look again with the
+                    # child at rest before blaming it.
+                    status = _pause_child(link.pid)
+                    if not status.done:
+                        hung = _is_hung(link, config.timeout_ms)
+                        if hung:
+                            status = _kill_child(link.pid)
+                        else:
+                            _resume_child(link.pid)
             if not status.done:
                 _drain_journal(link, state, config)
                 continue
+            link.pid = 0
             changed = True
             _collect(
                 target,
@@ -876,6 +903,45 @@ def _is_hung(mut link: _Link, timeout_ms: Int) -> Bool:
 # ── Crash files and minimization ──────────────────────────────────────────────
 
 
+def _warn(config: FuzzConfig, what: String, error: Error):
+    """Mention a problem that is no reason to lose the results."""
+    if config.verbose:
+        print("[mozz] warning: could not ", what, ": ", error, sep="")
+
+
+def _load_seeds(config: FuzzConfig, mut corpus: Corpus):
+    """Add the saved corpus, skipping what cannot be read."""
+    if not config.corpus_dir:
+        return
+    try:
+        for path in _list_bin_files(config.corpus_dir):
+            try:
+                var seed = _read_file(path)
+                if len(seed) > 0:
+                    _ = corpus.insert(Span(seed))
+            except e:
+                _warn(config, "read a seed", e)
+    except e:
+        _warn(config, "list the corpus", e)
+
+
+def _save_results(config: FuzzConfig, report: FuzzReport, corpus: Corpus):
+    """Print the report, then write it and the corpus where asked."""
+    if config.verbose:
+        print(report)
+    if config.report_file:
+        try:
+            with open(config.report_file, "w") as f:
+                f.write(report, "\n")
+        except e:
+            _warn(config, "write the report", e)
+    if config.corpus_dir:
+        try:
+            corpus.save(config.corpus_dir)
+        except e:
+            _warn(config, "save the corpus", e)
+
+
 def _save_crash(crash: Crash, config: FuzzConfig) -> String:
     """Write a crash as found, under the next free number.
 
@@ -901,8 +967,7 @@ def _save_crash(crash: Crash, config: FuzzConfig) -> String:
         _write_file(path, crash.input)
         return path^
     except e:
-        if config.verbose:
-            print("[mozz] warning: could not save crash:", String(e))
+        _warn(config, "save a crash", e)
         return ""
 
 
@@ -932,15 +997,34 @@ def _minimize_crash(
     _shrink_input(target, crash, config)
     if len(crash.input) == before or crash.kind == OutcomeKind.TIMED_OUT:
         return
+    var message = _fails_alone(target, crash, config)
+    if message:
+        crash.message = message.take()
+    else:
+        # The search ran many inputs in one process, and this one needed them.
+        crash.input = crash.original.copy()
+
+
+def _fails_alone(
+    target: Some[def(List[UInt8]) raises], crash: Crash, config: FuzzConfig
+) raises -> Optional[String]:
+    """Run a crash's input by itself; returns the message if it fails the same
+    way."""
+    var outcome = Outcome(.RETURNED, "", "")
     if config.isolate:
-        var outcome = _run_one(target, crash.input, config.timeout_ms)
-        if outcome.kind == crash.kind:
-            crash.message = outcome.message
-        return
-    try:
-        target(crash.input)
-    except e:
-        crash.message = String(e)
+        outcome = _run_one(target, crash.input, config.timeout_ms)
+    else:
+        try:
+            target(crash.input)
+        except e:
+            outcome = Outcome(.RAISED, String(e), "")
+    if outcome.kind != crash.kind:
+        return None
+    if crash.kind != OutcomeKind.TIMED_OUT and _message_key(
+        outcome.message.as_bytes()
+    ) != _message_key(crash.message.as_bytes()):
+        return None
+    return outcome.message
 
 
 def _shrink_input(
@@ -1033,14 +1117,7 @@ def run_fuzz(
     var corpus = Corpus.default()
     for seed in seeds:
         _ = corpus.insert(Span(seed))
-    if config.corpus_dir:
-        try:
-            var loaded = Corpus.load(config.corpus_dir)
-            for i in range(loaded.size()):
-                _ = corpus.insert(loaded.view(i))
-        except e:
-            if config.verbose:
-                print("[mozz] warning: could not load corpus dir:", String(e))
+    _load_seeds(config, corpus)
 
     var root = resolve_seed(config.seed)
     var workers = min(config.workers, max(1, config.max_runs))
@@ -1079,25 +1156,28 @@ def run_fuzz(
             if key in known:
                 merged.crashes[known[key]].hits += crash.hits
                 if crash.path:
-                    remove(crash.path)
+                    try:
+                        remove(crash.path)
+                    except e:
+                        _warn(config, "remove a duplicate crash", e)
                 continue
             known[key] = len(merged.crashes)
             merged.crashes.append(crash.copy())
     merged.corpus_size = corpus.size()
 
     for ref crash in merged.crashes:
-        if config.minimize:
-            _minimize_crash(target, crash, config)
-        if crash.path:
-            _update_saved(crash, config.crash_dir)
+        try:
+            # An abort was already repeated when it was found.
+            if crash.kind != OutcomeKind.ABORTED:
+                crash.reproducible = Bool(_fails_alone(target, crash, config))
+            if config.minimize:
+                _minimize_crash(target, crash, config)
+            if crash.path:
+                _update_saved(crash, config.crash_dir)
+        except e:
+            _warn(config, "minimize a crash", e)
 
-    if config.verbose:
-        print(merged)
-    if config.report_file:
-        with open(config.report_file, "w") as f:
-            f.write(merged, "\n")
-    if config.corpus_dir:
-        corpus.save(config.corpus_dir)
+    _save_results(config, merged, corpus)
     return merged^
 
 

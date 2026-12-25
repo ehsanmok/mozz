@@ -1,7 +1,9 @@
 """Tests for crash isolation, grouping, minimization, workers and replay."""
 
-from std.os import abort, listdir
+from std.ffi import c_int, external_call
+from std.os import abort, listdir, mkdir
 from std.os.path import exists
+from std.sys import CompilationTarget
 from std.tempfile import TemporaryDirectory
 from std.testing import (
     TestSuite,
@@ -22,7 +24,7 @@ from mozz import (
     run_fuzz,
 )
 from mozz.corpus import _read_file
-from mozz.isolate import OutcomeKind
+from mozz.isolate import OutcomeKind, SharedMemory
 
 
 def quiet(
@@ -306,6 +308,105 @@ def test_large_inputs_fill_the_journal() raises:
     var a = run_fuzz(target, config, seeds)
     config.isolate = False
     _assert_same(a, run_fuzz(target, config, seeds))
+
+
+def test_inputs_as_slow_as_the_timeout() raises:
+    """Whichever way each one falls, the run goes on and counts them all."""
+
+    def target(data: List[UInt8]) raises:
+        sleep(0.004)
+
+    var report = run_fuzz(target, quiet(150, timeout_ms=4, max_aborts=1_000))
+    assert_equal(report.runs, 150)
+    assert_equal(report.ok + report.crash_hits, 150)
+    for crash in report.crashes:
+        assert_true(crash.kind == OutcomeKind.TIMED_OUT)
+
+
+def test_hang_replay_line_has_the_timeout() raises:
+    with TemporaryDirectory() as dir:
+        var report = run_fuzz(
+            hangs_on_7f,
+            quiet(300, crash_dir=dir, timeout_ms=30, max_aborts=1),
+        )
+        assert_true('.bin", timeout_ms=30)' in String(report.crashes[0]))
+
+
+def test_results_survive_a_failure_to_save_them() raises:
+    with TemporaryDirectory() as dir:
+        with open(dir + "/file", "w") as f:
+            f.write("not a directory")
+        var config = quiet()
+        config.report_file = dir + "/missing/report.txt"
+        config.corpus_dir = dir + "/file"
+        assert_equal(len(run_fuzz(panics_on_ff, config).crashes), 1)
+
+
+def test_unreadable_seed_is_skipped() raises:
+    with TemporaryDirectory() as dir:
+        mkdir(dir + "/a.bin")  # listed first, and not readable as a file
+        with open(dir + "/b.bin", "w") as f:
+            f.write("a saved seed")
+
+        def target(data: List[UInt8]) raises:
+            if "saved" in String(from_utf8_lossy=data):
+                raise Error("panic: found it")
+
+        var config = quiet(2_000)
+        config.corpus_dir = dir
+        assert_equal(len(run_fuzz(target, config).crashes), 1)
+
+
+def test_stateful_error_is_reported_as_unreproducible() raises:
+    var calls = List[Int]()
+
+    def target(data: List[UInt8]) raises {mut calls}:
+        calls.append(1)
+        if len(calls) == 500:
+            raise Error("panic: leaked state")
+
+    var report = run_fuzz(target, quiet(600))
+    assert_equal(len(report.crashes), 1)
+    assert_false(report.crashes[0].reproducible)
+    assert_equal(report.crashes[0].input, report.crashes[0].original)
+
+
+def test_minimized_input_fails_on_its_own() raises:
+    """The search runs in one process, where a stateful target gets looser."""
+    var failed = List[Int]()
+
+    def target(data: List[UInt8]) raises {mut failed}:
+        if 0xFF in data or len(failed) > 0:
+            failed.append(1)
+            raise Error("panic: poisoned")
+
+    var report = run_fuzz(target, quiet(3_000))
+    assert_equal(len(report.crashes), 1)
+    assert_true(0xFF in report.crashes[0].input)
+
+
+def test_no_worker_outlives_an_error() raises:
+    comptime SIGCHLD = 20 if CompilationTarget.is_macos() else 17
+    var slow = SharedMemory(64)
+
+    def target(data: List[UInt8]) raises {imm slow}:
+        var pid = UInt64(external_call["getpid", c_int]())
+        if slow.load(0) == 0:
+            slow.store(0, pid)
+        if slow.load(0) == pid:
+            sleep(0.01)
+
+    # Ignoring SIGCHLD makes the first worker to end impossible to collect.
+    _ = external_call["signal", Int](c_int(SIGCHLD), 1)
+    var message = String()
+    try:
+        _ = run_fuzz(target, quiet(2_000, workers=2))
+    except e:
+        message = String(e)
+    _ = external_call["signal", Int](c_int(SIGCHLD), 0)
+    assert_true("lost track" in message, message)
+    var pid = c_int(slow.load(0))
+    assert_equal(external_call["kill", c_int](pid, c_int(0)), -1)
 
 
 def main() raises:

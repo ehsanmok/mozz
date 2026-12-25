@@ -92,5 +92,23 @@ def test_replay_saved_failures() raises:
         replay[safe](dir)
 
 
+def test_replay_needs_a_large_enough_size() raises:
+    with TemporaryDirectory() as dir:
+        var report = run_fuzz[two_bugs, size=32](quiet(crash_dir=dir))
+        assert_true("[target, size=32](" in String(report.crashes[0]))
+        with open(dir + "/crash_0001.bin", "w") as f:
+            f.write("x" * 40)
+        with assert_raises(contains="size=40 or more"):
+            replay[two_bugs, size=32](dir + "/crash_0001.bin")
+        replay[two_bugs, size=40](dir + "/crash_0001.bin")
+
+
+def test_results_survive_a_failure_to_save_them() raises:
+    with TemporaryDirectory() as dir:
+        var config = quiet()
+        config.report_file = dir + "/missing/report.txt"
+        assert_equal(len(run_fuzz[two_bugs](config).crashes), 2)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
