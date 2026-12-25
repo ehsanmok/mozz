@@ -30,6 +30,10 @@ from mozz import (
     text,
     tuples,
 )
+from mozz.property import run_trials
+from mozz.rng import Xoshiro256
+from mozz.shrink import Attempt
+from mozz.source import Mirror
 
 
 def _minimum[
@@ -393,6 +397,71 @@ def test_forall_bytes_report() raises:
     var report = _error(lambda () raises -> None: forall_bytes(prop, seed=3))
     assert_true("value:    ab (1 bytes" in report, report)
     assert_true("seed:     3" in report, report)
+
+
+def test_failures_on_other_lines_are_other_failures() raises:
+    def key(message: String) -> UInt64:
+        var failure = Attempt(Source(Xoshiro256(1)))
+        failure.fail(.ABORTED, message)
+        return failure.key()
+
+    var here = key("At: a.mojo:5:14: Assert Error: index 7 is out of bounds")
+    assert_equal(
+        here, key("At: a.mojo:5:14: Assert Error: index 92 is out of bounds")
+    )
+    assert_true(
+        here != key("At: a.mojo:6:14: Assert Error: index 7 is out of bounds")
+    )
+    # What follows the description still shows the value.
+    assert_equal(key("bad port: 12"), key("bad port: none"))
+
+
+def test_isolated_shrinking_stays_on_the_same_line() raises:
+    def prop(v: Int) -> Bool:
+        var table: List[Int] = [1, 2, 3]
+        if v > 1_000:
+            _ = table[v]
+        if v > 10:
+            _ = table[v]
+        return True
+
+    with assert_raises(contains="value:    1001\n"):
+        forall(integers(0, 1_000_000), prop, seed=1, isolate=True)
+
+
+def test_find_ignores_values_the_condition_cannot_judge() raises:
+    def condition(v: Int) raises -> Bool:
+        if v < 50:
+            raise Error("below the table")
+        return v % 7 == 0
+
+    assert_equal(find(integers(0, 1_000), condition, seed=1), 56)
+    with assert_raises(contains="the condition raised: below the table"):
+        _ = find(integers(0, 9), condition, trials=20, seed=1)
+
+
+def test_isolated_trial_with_too_many_draws() raises:
+    """A tape cut short must not pass for the whole trial."""
+
+    def trial(mut src: Source) raises -> Bool:
+        for _ in range(Mirror.MAX_DRAWS + 10):
+            _ = src.choose(1)
+        src.begin()
+        _ = src.choose(1)
+        src.end()
+        abort("after many draws")
+
+    def show(mut src: Source) raises -> Bool:
+        return True
+
+    try:
+        run_trials(trial, show, trials=1, seed=1, max_shrinks=5, isolate=True)
+    except e:
+        assert_true("after many draws" in String(e), String(e))
+        assert_true("too large to show" in String(e), String(e))
+        assert_true("replay=" not in String(e), String(e))
+        return
+    raise Error("expected a failure")
 
 
 def main() raises:

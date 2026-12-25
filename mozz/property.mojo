@@ -24,7 +24,7 @@ from std.os.path import dirname, exists
 from .arbitrary import Fuzzable
 from .corpus import _mkdir
 from .derive import arbitrary
-from .isolate import SharedMemory, run_isolated
+from .isolate import OutcomeKind, SharedMemory, run_isolated
 from .minimize import ddmin
 from .rng import Xoshiro256, resolve_seed
 from .show import counted, show_value
@@ -76,7 +76,7 @@ def forall[
         Error: If the property fails, with the simplest failing value.
     """
     for i in range(len(examples)):
-        _check_example(prop, examples[i], i)
+        _check_example(prop, examples[i], i, isolate)
 
     def trial(mut src: Source) raises {imm strategy, imm prop} -> Bool:
         return prop(strategy.draw(src))
@@ -152,7 +152,7 @@ def forall[
             return prop(rebind[T](value))
 
         for i in range(len(examples)):
-            _check_example(prop, examples[i], i)
+            _check_example(prop, examples[i], i, isolate)
         _forall_shrinking(
             arbitrary[F](),
             inner,
@@ -161,6 +161,8 @@ def forall[
             seed=seed,
             max_shrinks=max_shrinks,
             replay=replay,
+            regressions=regressions,
+            isolate=isolate,
         )
     else:
         forall(
@@ -187,6 +189,8 @@ def forall[
     seed: UInt64 = 0,
     max_shrinks: Int = 5_000,
     replay: String = "",
+    regressions: String = "",
+    isolate: Bool = False,
 ) raises:
     """Test a property and simplify failures with your own strategy.
 
@@ -203,6 +207,8 @@ def forall[
         seed:        PRNG seed; 0 picks one, which a failure report shows.
         max_shrinks: Most candidates to run while simplifying.
         replay:      Run only this one value.
+        regressions: File that remembers failures.
+        isolate:     Test in a forked child, so that an abort is a failure.
 
     Raises:
         Error: If the property fails, with the simplest failing value.
@@ -215,6 +221,8 @@ def forall[
         seed=seed,
         max_shrinks=max_shrinks,
         replay=replay,
+        regressions=regressions,
+        isolate=isolate,
     )
 
 
@@ -228,6 +236,8 @@ def forall[
     seed: UInt64 = 0,
     max_shrinks: Int = 5_000,
     replay: String = "",
+    regressions: String = "",
+    isolate: Bool = False,
 ) raises:
     """Test a property on a derived type with your own shrink strategy.
 
@@ -242,6 +252,8 @@ def forall[
         seed:        PRNG seed; 0 picks one, which a failure report shows.
         max_shrinks: Most candidates to run while simplifying.
         replay:      Run only this one value.
+        regressions: File that remembers failures.
+        isolate:     Test in a forked child, so that an abort is a failure.
 
     Raises:
         Error: If the property fails, with the simplest failing value.
@@ -254,6 +266,8 @@ def forall[
         seed=seed,
         max_shrinks=max_shrinks,
         replay=replay,
+        regressions=regressions,
+        isolate=isolate,
     )
 
 
@@ -268,6 +282,8 @@ def _forall_shrinking[
     seed: UInt64,
     max_shrinks: Int,
     replay: String,
+    regressions: String,
+    isolate: Bool,
 ) raises:
     """Find a failure, then simplify the value itself."""
     comptime assert (
@@ -277,23 +293,40 @@ def _forall_shrinking[
     def trial(mut src: Source) raises {imm strategy, imm prop} -> Bool:
         return prop(strategy.draw(src))
 
-    var found = _search(
+    def show(mut src: Source) raises {imm strategy} -> Bool:
+        var value = strategy.draw(src)
+        src.note(show_value(value))
+        return True
+
+    var search = _search(
         trial,
         trials=trials,
         seed=seed,
         max_shrinks=0,
         replay=replay,
-        regressions="",
-        isolate=False,
+        regressions=regressions,
+        isolate=isolate,
     )
-    if not found:
+    if not search:
         return
-    ref tape = found.value().original
+    ref found = search.value()
+    ref tape = found.original
+    var memory = Optional[SharedMemory](None)
+    if isolate:
+        memory = Optional(SharedMemory(Mirror.SIZE))
+    if (
+        found.flaky
+        or found.best.src.truncated
+        or attempt(show, Source(replay=tape.copy()), memory).failed
+    ):
+        # There is no value to simplify: it did not fail again, or generating
+        # it is what failed.
+        raise Error(_report(found, show, isolate, "value"))
     var src = Source(replay=tape.copy())
     var value = strategy.draw(src)
     var original = show_value(value)
     var failure = Attempt(Source(Xoshiro256(1)))
-    failure.fail(.RAISED, _failure(prop, value).or_else(RETURNED_FALSE))
+    failure.fail(found.best.kind, found.best.message.copy())
     var key = failure.key()
 
     var steps = 0
@@ -304,22 +337,19 @@ def _forall_shrinking[
         for var candidate in shrink.shrink(rebind[R.Value](value)):
             runs += 1
             var simpler = rebind_var[S.Value](candidate^)
-            var error = _failure(prop, simpler)
-            if error and error.value() != REJECTED:
-                var next = Attempt(Source(Xoshiro256(1)))
-                next.fail(.RAISED, error.take())
-                if next.key() == key:
-                    swap(value, simpler)
-                    swap(failure, next)
-                    steps += 1
-                    improved = True
-                    break
+            var next = _judge(prop, simpler, isolate)
+            if next.failed and next.key() == key:
+                swap(value, simpler)
+                swap(failure, next)
+                steps += 1
+                improved = True
+                break
             if runs >= max_shrinks:
                 break
 
     var out = String(
         "mozz: property failed after ",
-        counted(found.value().trials, "trial"),
+        counted(found.trials, "trial"),
         "\n  value:    ",
         _indented(show_value(value)),
     )
@@ -330,31 +360,48 @@ def _forall_shrinking[
         out += String(
             "\n  shrunk:   ", counted(steps, "step"), ", ", counted(runs, "run")
         )
-    out += String("\n  seed:     ", found.value().seed)
+    out += String("\n  seed:     ", found.seed)
     # The value itself has no tape, so the replay starts from the original.
     raise Error(out, '\n  replay:   replay="', format_tape(tape), '"')
 
 
+def _judge[
+    T: Movable & Deinitable
+](prop: Some[def(T) raises -> Bool], value: T, isolate: Bool) raises -> Attempt:
+    """Test one value, without a tape."""
+    var result = Attempt(Source(Xoshiro256(1)))
+    if not isolate:
+        var error = _failure(prop, value)
+        if error:
+            result.fail(.RAISED, error.take())
+        return result^
+
+    def body() raises {imm prop, imm value}:
+        if not prop(value):
+            raise Error(RETURNED_FALSE)
+
+    var outcome = run_isolated(body)
+    if outcome.kind != OutcomeKind.RETURNED:
+        result.fail(outcome.kind, outcome.message)
+    return result^
+
+
 def _check_example[
     T: Movable & Deinitable
-](prop: Some[def(T) raises -> Bool], value: T, index: Int) raises:
+](
+    prop: Some[def(T) raises -> Bool], value: T, index: Int, isolate: Bool
+) raises:
     """Test one value given by the caller."""
-    var message = String(RETURNED_FALSE)
-    try:
-        if prop(value):
-            return
-    except e:
-        message = String(e)
-        if message == REJECTED:
-            return
-    raise Error(
-        "mozz: property failed on examples[",
-        index,
-        "]\n  value:    ",
-        show_value(value),
-        "\n  error:    ",
-        message,
-    )
+    var result = _judge(prop, value, isolate)
+    if result.failed:
+        raise Error(
+            "mozz: property failed on examples[",
+            index,
+            "]\n  value:    ",
+            show_value(value),
+            "\n  error:    ",
+            result.message,
+        )
 
 
 # ── The engine ────────────────────────────────────────────────────────────────
@@ -368,6 +415,8 @@ struct _Search(Movable):
     """Trials run, including the failing one."""
     var original: List[UInt64]
     """Tape of the failure as found."""
+    var incomplete: Bool
+    """Whether `original` is only the start of a tape too long to keep."""
     var best: Attempt
     """The simplest failure."""
     var steps: Int
@@ -379,6 +428,7 @@ struct _Search(Movable):
         self.seed = seed
         self.trials = 0
         self.original = List[UInt64]()
+        self.incomplete = False
         self.best = Attempt(Source(Xoshiro256(1)))
         self.steps = 0
         self.runs = 0
@@ -494,6 +544,7 @@ def _search(
     result.trials = state.passed + 1
     first = attempt(trial, Source(state.rng, record=True), memory())
     result.original = first.src.tape.copy()
+    result.incomplete = first.src.truncated
     if not first.failed:
         result.flaky = String(error.value())
         result.best = first^
@@ -503,7 +554,8 @@ def _search(
     result.steps = shrinker.steps
     result.runs = shrinker.runs
     swap(result.best, shrinker.best)
-    _add_regression(regressions, result.best.src.tape, known)
+    if not result.best.src.truncated:
+        _add_regression(regressions, result.best.src.tape, known)
     return Optional(result^)
 
 
@@ -605,6 +657,7 @@ def _report(
         var shown = attempt(show, Source(replay=tape.copy()), memory)
         return _indented(StaticString("\n").join(shown.src.notes))
 
+    comptime TOO_LONG = "too large to show or replay by itself"
     var heading = String(label, ":").ascii_ljust(10)
     var out = String(
         "mozz: property failed after ", counted(found.trials, "trial")
@@ -614,16 +667,27 @@ def _report(
             out,
             ", then passed on the same value\n  ",
             heading,
-            describe(found.original),
+            TOO_LONG if found.incomplete else describe(found.original),
             "\n  error:    ",
             _indented(found.flaky),
             "\n  seed:     ",
             found.seed,
             "\n  The property depends on something besides its input.",
         )
+    if found.best.src.truncated:
+        return String(
+            out,
+            "\n  ",
+            heading,
+            TOO_LONG,
+            "\n  error:    ",
+            _indented(found.best.message),
+            "\n  seed:     ",
+            found.seed,
+        )
     var value = describe(found.best.src.tape)
     out += String("\n  ", heading, value)
-    if found.steps > 0:
+    if found.steps > 0 and not found.incomplete:
         var original = describe(found.original)
         if original != value:
             out += String("\n  found as: ", _shortened(original))
@@ -716,6 +780,8 @@ def find[
 ) raises -> S.Value:
     """Return the simplest value that satisfies a condition.
 
+    A value for which `condition` raises does not satisfy it.
+
     Parameters:
         S: Type of the strategy.
 
@@ -730,11 +796,22 @@ def find[
         The value.
 
     Raises:
-        Error: If no value satisfies it.
+        Error: If no value satisfies it, or whatever the strategy raises.
     """
+    var raised = String()
 
-    def trial(mut src: Source) raises {imm strategy, imm condition} -> Bool:
-        return not condition(strategy.draw(src))
+    def trial(
+        mut src: Source,
+    ) raises {imm strategy, imm condition, mut raised} -> Bool:
+        var value = strategy.draw(src)
+        try:
+            return not condition(value)
+        except e:
+            var message = String(e)
+            if message == REJECTED:
+                raise e^
+            raised = message^
+            return True
 
     var found = _search(
         trial,
@@ -746,7 +823,12 @@ def find[
         isolate=False,
     )
     if not found:
-        raise Error("mozz: no such value in ", trials, " trials")
+        var text = String("mozz: no such value in ", trials, " trials")
+        if raised:
+            text += String("; the condition raised: ", raised)
+        raise Error(text)
+    if found.value().best.message != RETURNED_FALSE:
+        raise Error(found.value().best.message)
     var src = Source(replay=found.value().best.src.tape.copy())
     return strategy.draw(src)
 

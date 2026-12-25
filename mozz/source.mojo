@@ -76,13 +76,13 @@ struct Mirror(ImplicitlyCopyable):
     """A copy of the tape and notes in shared memory.
 
     Lets the parent read what a child had drawn when the child aborted.
-    Layout, in words: tape length, span count, note bytes; then the three
-    areas.
+    Layout, in words: tape length, span count, note bytes, whether numbers
+    were left out; then the three areas.
     """
 
-    comptime MAX_DRAWS = 1 << 16
-    """Numbers kept; a longer tape is not shrunk well anyway."""
-    comptime MAX_SPANS = 1 << 16
+    comptime MAX_DRAWS = 1 << 20
+    """Numbers kept. Memory that is not written to costs nothing."""
+    comptime MAX_SPANS = 1 << 20
     """Spans kept."""
     comptime MAX_NOTES = 1 << 18
     """Bytes of notes kept."""
@@ -106,7 +106,7 @@ struct Mirror(ImplicitlyCopyable):
         self.memory = Pointer(to=memory).unsafe_origin_cast[
             ImmUntrackedOrigin
         ]()
-        for word in range(3):
+        for word in range(4):
             memory.store(word, 0)
 
     def put_draw(self, index: Int, value: UInt64):
@@ -119,6 +119,8 @@ struct Mirror(ImplicitlyCopyable):
         if index < Self.MAX_DRAWS:
             self.memory[].store(Self._DRAWS + index, value)
             self.memory[].store(0, UInt64(index + 1))
+        else:
+            self.memory[].store(3, 1)
 
     def put_span(self, index: Int, span: TapeSpan):
         """Record one span.
@@ -143,6 +145,8 @@ struct Mirror(ImplicitlyCopyable):
             draws: Numbers to keep.
             spans: Spans to keep.
         """
+        if draws <= Self.MAX_DRAWS:
+            self.memory[].store(3, 0)
         self.memory[].store(0, UInt64(min(draws, Self.MAX_DRAWS)))
         self.memory[].store(1, UInt64(min(spans, Self.MAX_SPANS)))
 
@@ -165,6 +169,7 @@ struct Mirror(ImplicitlyCopyable):
             src: Receives the tape, spans and notes.
         """
         ref memory = self.memory[]
+        src.truncated = memory.load(3) != 0
         src.tape.clear()
         for i in range(Int(memory.load(0))):
             src.tape.append(memory.load(Self._DRAWS + i))
@@ -173,8 +178,8 @@ struct Mirror(ImplicitlyCopyable):
             var at = Self._SPANS + 3 * i
             src.spans.append(
                 TapeSpan(
-                    Int(memory.load(at)),
-                    Int(memory.load(at + 1)),
+                    min(Int(memory.load(at)), len(src.tape)),
+                    min(Int(memory.load(at + 1)), len(src.tape)),
                     Int(memory.load(at + 2)),
                 )
             )
@@ -208,6 +213,9 @@ struct Source(Movable):
     """Which part of the tape each piece of the value used."""
     var notes: List[String]
     """Lines added by `note`."""
+    var truncated: Bool
+    """Whether `tape` is incomplete, because the trial ran in a child and drew
+    more than `Mirror` holds. Replaying it gives another value."""
     var _mode: _Mode
     var _input: List[UInt64]
     var _at: Int
@@ -227,6 +235,7 @@ struct Source(Movable):
         self.tape = List[UInt64]()
         self.spans = List[TapeSpan]()
         self.notes = List[String]()
+        self.truncated = False
         self._mode = _Mode.RECORD if record else _Mode.LIVE
         self._input = List[UInt64]()
         self._at = 0

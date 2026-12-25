@@ -9,7 +9,7 @@ equally long with a lower first difference.
 from std.collections import Set
 from std.time import perf_counter_ns
 
-from .isolate import OutcomeKind, SharedMemory, run_isolated
+from .isolate import OutcomeKind, SharedMemory, _ends_with_mojo, run_isolated
 from .rng import Xoshiro256, _mix64
 from .source import REJECTED, Mirror, Source, TapeSpan
 
@@ -54,22 +54,35 @@ struct Attempt(Movable):
 
         Returns:
             A hash of the kind and the part of the message that does not
-            depend on the value.
+            depend on the value. A source location counts, because two failed
+            bounds checks in one file are two failures.
         """
-        var start = 7 if self.message.startswith("ABORT: ") else 0
+        var start = 0
+        for prefix in ["ABORT: ", "At: "]:
+            if self.message.startswith(prefix):
+                start = prefix.byte_length()
         var h: UInt64 = 0xCBF29CE484222325 ^ UInt64(self.kind._value)
         var in_number = False
+        var in_location = False
         var bytes = self.message.as_bytes()
         for i in range(start, len(bytes)):
             var b = bytes[i]
             # Quoted text and what follows ": " usually show the value.
             if b == 0x27 or b == 0x22 or b == 0x60 or b == 0x0A:
                 break
-            if b == 0x3A and i + 1 < len(bytes) and bytes[i + 1] == 0x20:
-                break
-            var digit = (b >= 0x30 and b <= 0x39) or (
-                b == 0x2D and not in_number
-            )
+            var digit = b >= 0x30 and b <= 0x39
+            if b == 0x3A:
+                if i + 1 < len(bytes) and bytes[i + 1] == 0x20:
+                    if not in_location:
+                        break
+                    in_location = False
+                in_location = in_location or _ends_with_mojo(bytes, i)
+            elif in_location and digit:
+                h = (h ^ UInt64(b)) * 0x100000001B3
+                continue
+            else:
+                in_location = False
+            digit = digit or (b == 0x2D and not in_number)
             if digit and in_number:
                 continue
             in_number = digit
@@ -162,6 +175,9 @@ struct Shrinker(Movable):
         Raises:
             Error: If a child process cannot be created.
         """
+        if self.best.src.truncated:
+            # The recorded part may do without the rest.
+            _ = self._judge(trial, Source(replay=self.best.src.tape.copy()))
         while not self._spent():
             var before = self.steps
             self._drop_regions(trial)
@@ -211,7 +227,11 @@ struct Shrinker(Movable):
         if (
             not candidate.failed
             or candidate.key() != self._key
-            or not _simpler(candidate.src.tape, self.best.src.tape)
+            or candidate.src.truncated
+            or not (
+                self.best.src.truncated
+                or _simpler(candidate.src.tape, self.best.src.tape)
+            )
         ):
             return False
         self.best = candidate^
@@ -281,7 +301,7 @@ struct Shrinker(Movable):
     ) raises:
         """Replace whole regions by the simplest value they can hold."""
         var i = 0
-        while i < len(self.best.src.spans):
+        while i < len(self.best.src.spans) and not self._spent():
             var span = self.best.src.spans[i]
             var candidate = self.best.src.tape.copy()
             for at in range(span.start, min(span.end, len(candidate))):
@@ -294,7 +314,7 @@ struct Shrinker(Movable):
     ) raises:
         """Find the lowest value of each number on its own."""
         var i = 0
-        while i < len(self.best.src.tape):
+        while i < len(self.best.src.tape) and not self._spent():
             self._lower(trial, [i])
             i += 1
 
@@ -369,7 +389,7 @@ struct Shrinker(Movable):
         """Take from one number and give to a later one, for failures that
         depend on a sum."""
         var i = 0
-        while i < len(self.best.src.tape):
+        while i < len(self.best.src.tape) and not self._spent():
             for j in range(i + 1, i + 6):
                 if self._spent():
                     return
@@ -412,7 +432,7 @@ struct Shrinker(Movable):
         """Lower a number by one and remove a later region, for generators
         that draw a count first."""
         var i = 0
-        while i < len(self.best.src.tape):
+        while i < len(self.best.src.tape) and not self._spent():
             var tried = 0
             var s = 0
             while s < len(self.best.src.spans) and tried < 8:
@@ -459,7 +479,7 @@ struct Shrinker(Movable):
         var rng = Xoshiro256(self._key | 1)
         var limit = self.runs + 1_000
         var i = 0
-        while i < len(self.best.src.tape):
+        while i < len(self.best.src.tape) and not self._spent():
             if self.best.src.tape[i] <= 16:
                 for lower in range(self.best.src.tape[i]):
                     var prefix = List[UInt64](self.best.src.tape[:i])
