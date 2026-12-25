@@ -8,9 +8,10 @@
   <a href="https://github.com/ehsanmok/mozz/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ehsanmok/mozz/ci.yml?branch=main&label=CI&style=flat-square" alt="CI"></a>
   <a href="https://ehsanmok.github.io/mozz/"><img src="https://img.shields.io/github/actions/workflow/status/ehsanmok/mozz/docs.yaml?branch=main&label=docs&style=flat-square" alt="Docs"></a>
   <a href="https://mojolang.org"><img src="https://img.shields.io/badge/Mojo-1.3%2B-f97316?style=flat-square" alt="Mojo 1.3+"></a>
-  <a href="docs/guides/gpu.md"><img src="https://img.shields.io/badge/GPU-opt--in-7c5cff?style=flat-square" alt="GPU: opt-in"></a>
+  <a href="docs/guides/gpu.md"><img src="https://img.shields.io/badge/GPU-opt--in%2C%20MAX%2026.8-7c5cff?style=flat-square" alt="GPU: opt-in, MAX 26.8"></a>
   <a href="pixi.toml"><img src="https://img.shields.io/badge/dependencies-none-16a34a?style=flat-square" alt="No dependencies"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-eab308?style=flat-square" alt="License: MIT"></a>
+  <a href="mozz/gpu/LICENSE-GPU.md"><img src="https://img.shields.io/badge/MAX%20binaries-MAX%20License-22d3ee?style=flat-square" alt="MAX binaries: MAX License"></a>
 </p>
 
 <p align="center"><em>Property-based testing and fuzzing for Mojo. Finds the input that breaks your code, and hands back the smallest one.</em></p>
@@ -22,6 +23,14 @@
   <a href="https://ehsanmok.github.io/mozz/docs/guides/coming-from-other-libraries/index.html">Coming from Hypothesis &amp; proptest</a> ·
   <a href="https://ehsanmok.github.io/mozz/mozz/index.html">API Reference</a>
 </p>
+
+## What mozz is
+
+mozz tests Mojo code with inputs you did not think of. You state a property and mozz looks for a value that breaks it, or you hand it a function that reads bytes and mozz looks for bytes that crash it.
+
+Both run on one engine. It records every random choice behind a value, so it can simplify a failure by editing the choices and generating again. That works for structs, for `map` and `filter`, and for generators you write yourself, with no shrinking code from you. The same recording is the one-line `replay` in each report.
+
+Aborts, failed bounds checks and hangs end a Mojo process, so `fuzz` runs its target in a child process and keeps going. `mozz.gpu` compiles properties and fuzz targets for a GPU and tests millions of values per dispatch, with no code specific to one vendor.
 
 ## State what should be true
 
@@ -93,7 +102,7 @@ A failed bounds check ends a Mojo process, and `try` cannot catch it. mozz runs 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture.dark.excalidraw.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/architecture.excalidraw.svg">
-    <img src="docs/diagrams/architecture.excalidraw.svg" alt="What you call, the engine behind it, and what you get back" width="70%">
+    <img src="docs/diagrams/architecture.excalidraw.svg" alt="What you call, the engine behind it, and what you get back" width="80%">
   </picture>
 </p>
 
@@ -142,6 +151,15 @@ For `mozz.gpu`, also add `max-core = "==26.8"`. That package has [its own licens
 
 Upgrading from 0.2? Most code runs unchanged; see [Migrating to 0.3](docs/migrating-to-0.3.md).
 
+## Documentation
+
+The documentation site is built with [mojodoc](https://github.com/ehsanmok/mojodoc) and published at **[ehsanmok.github.io/mozz](https://ehsanmok.github.io/mozz/)** (preview it locally with `pixi run -e dev docs`):
+
+- Start here: [Quickstart](https://ehsanmok.github.io/mozz/docs/quickstart/index.html) and [Why mozz](https://ehsanmok.github.io/mozz/docs/why/index.html)
+- Tutorial: [First property](https://ehsanmok.github.io/mozz/docs/tutorial/01-first-property/index.html), [Strategies](https://ehsanmok.github.io/mozz/docs/tutorial/02-strategies/index.html), [Your own types](https://ehsanmok.github.io/mozz/docs/tutorial/03-custom-types/index.html), [Shrinking](https://ehsanmok.github.io/mozz/docs/tutorial/04-shrinking/index.html), [Fuzzing a parser](https://ehsanmok.github.io/mozz/docs/tutorial/05-fuzzing-a-parser/index.html), [Crashes and replay](https://ehsanmok.github.io/mozz/docs/tutorial/06-crashes-and-replay/index.html), and [Stateful testing](https://ehsanmok.github.io/mozz/docs/tutorial/07-stateful-testing/index.html)
+- Guides: [Choosing an API](https://ehsanmok.github.io/mozz/docs/guides/choosing-an-api/index.html), [CI and regressions](https://ehsanmok.github.io/mozz/docs/guides/ci-and-regressions/index.html), [Coming from Hypothesis, fast-check or proptest](https://ehsanmok.github.io/mozz/docs/guides/coming-from-other-libraries/index.html), and [Testing on a GPU](https://ehsanmok.github.io/mozz/docs/guides/gpu/index.html)
+- Reference: [Architecture](https://ehsanmok.github.io/mozz/docs/architecture/index.html), [Configuration](https://ehsanmok.github.io/mozz/docs/configuration/index.html), [Performance](https://ehsanmok.github.io/mozz/docs/performance/index.html), [Migrating to 0.3](https://ehsanmok.github.io/mozz/docs/migrating-to-0.3/index.html), [Examples](https://ehsanmok.github.io/mozz/docs/examples/index.html), and the [API](https://ehsanmok.github.io/mozz/mozz/index.html)
+
 ## Performance
 
 Cost of mozz per input on one core of an Apple M3 Pro:
@@ -165,6 +183,10 @@ pixi run -e gpu tests-gpu       # needs an accelerator
 pixi run -e dev doc-check       # compiles the docs' code and compares its output
 pixi run -e dev docs            # serves the docs at localhost:3000
 ```
+
+## Status and scope
+
+mozz is young, so APIs may change between minor versions. Fuzzing is guided by the target's error messages and accepted lengths, not by code coverage, because Mojo has no coverage instrumentation to read. Inputs differ from those 0.2 made for the same seed. The GPU path is tested on Metal; for CUDA it is only known to compile, and AMD is untested. [Why mozz](docs/why.md) has the full list of what it leaves out.
 
 ## License
 
