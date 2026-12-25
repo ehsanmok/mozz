@@ -200,13 +200,11 @@ struct Crash(Copyable, Writable):
                 " state between inputs"
             )
         if self.path:
-            writer.write(
-                "\n[mozz]   saved:  ",
-                self.path,
-                '\n[mozz]   replay: replay(target, "',
-                self.path,
-                '")',
+            var call = "replay[target](" if self.kind == .DEVICE else (
+                "replay(target, "
             )
+            writer.write("\n[mozz]   saved:  ", self.path)
+            writer.write("\n[mozz]   replay: ", call, '"', self.path, '")')
 
 
 def write_bytes_literal(

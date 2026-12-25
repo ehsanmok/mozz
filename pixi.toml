@@ -65,6 +65,11 @@ mojodoc = ">=0.3.0,<0.4"
 [feature.dev.target.linux-aarch64.dependencies]
 mojodoc = { git = "https://github.com/ehsanmok/mojodoc.git", tag = "v0.3.0" }
 
+# Need an accelerator: `pixi run -e gpu <task>`.
+[feature.gpu.tasks]
+tests-gpu = "python3 tools/run_tests.py tests/gpu"
+bench-gpu = "mkdir -p target && mojo build -I . benchmark/bench_gpu.mojo -o target/bench_gpu && target/bench_gpu"
+
 [environments]
 default = { solve-group = "default" }
 gpu     = { features = ["gpu"], solve-group = "default" }
@@ -80,6 +85,8 @@ test  = { cmd = "python3 tools/run_tests.py {{ path }}", args = ["path"] }
 # An arbitrary file with `-I .` supplied.
 run   = { cmd = "mojo -I . {{ file }}", args = ["file"] }
 examples = "python3 tools/run_tests.py examples"
+# Fails if using mozz without a GPU would install or compile anything from MAX.
+check-cpu-only = "python3 tools/check_cpu_only.py"
 
 # ── Benchmarks ───────────────────────────────────────────────────────────────
 bench        = "mojo -I . benchmark/bench_runner.mojo"

@@ -285,6 +285,8 @@ struct OutcomeKind(Equatable, ImplicitlyCopyable, Writable):
     """The call ended its process."""
     comptime TIMED_OUT = Self(3)
     """The call ran past its timeout and was killed."""
+    comptime DEVICE = Self(4)
+    """Code on a GPU reported a failure; see ``mozz.gpu``."""
 
     @doc_hidden
     def __init__(out self, value: Int):
@@ -313,8 +315,10 @@ struct OutcomeKind(Equatable, ImplicitlyCopyable, Writable):
             writer.write("raised")
         elif self._value == 2:
             writer.write("aborted")
-        else:
+        elif self._value == 3:
             writer.write("timed out")
+        else:
+            writer.write("failed on the device")
 
 
 @fieldwise_init
