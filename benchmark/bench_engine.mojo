@@ -20,12 +20,18 @@ from mozz.rng import Xoshiro256
 comptime REPEATS = 5
 
 
-def _target(data: List[UInt8]) raises:
+def _use(data: List[UInt8]):
+    """Make the contents observable, or the compiler skips producing them."""
+    keep(data.unsafe_ptr())
     keep(len(data))
+
+
+def _target(data: List[UInt8]) raises:
+    _use(data)
 
 
 def _bytes_ok(data: List[UInt8]) raises -> Bool:
-    keep(len(data))
+    _use(data)
     return True
 
 
