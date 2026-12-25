@@ -29,8 +29,11 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 JOBS = int(os.environ.get("MOZZ_JOBS") or max(1, min(6, (os.cpu_count() or 2) // 2)))
 FENCE = re.compile(r"(?ms)^```(\w*)\n(.*?)^```$")
-# What `mojo` itself adds when a program ends with an error.
-NOISE = re.compile(r"stack trace was not collected|mojo: error: execution exited")
+# What `mojo` adds when a program ends with an error, and the progress lines a
+# slower machine has time to print.
+NOISE = re.compile(
+    r"stack trace was not collected|mojo: error: execution exited|\[mozz\] crashes: \d+ \| runs"
+)
 APPLE = platform.system() == "Darwin" and platform.machine() == "arm64"
 HAS_MAX = any(Path(os.environ.get("CONDA_PREFIX", "/nowhere")).glob("conda-meta/max-core-*"))
 
@@ -98,7 +101,9 @@ def check(block, scratch):
     done = subprocess.run(
         command, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     )
-    log = done.stdout.replace(f"{folder}/", "")
+    # Not just `folder`: a program that `mojo` has cached names the one it was
+    # first compiled in.
+    log = re.sub(r"/[^\s\"]*/main\.mojo", "main.mojo", done.stdout)
     if re.search(r"\.mojo:\d+:\d+: error:", log):
         block.errors = [l for l in log.split("\n") if "error:" in l]
     elif not run:

@@ -157,7 +157,7 @@ def main() raises:
             seed=1,
             crash_dir="",
             verbose=False,
-            timeout_ms=50,
+            timeout_ms=500,
             max_aborts=1,
             dictionary=["exit", "sleep", "echo"],
         ),
@@ -167,7 +167,7 @@ def main() raises:
 
 <!-- output -->
 ```text
-timed out: no result after 50 ms
+timed out: no result after 500 ms
 [mozz]   input:  5 bytes: "sleep"
 [mozz]   hits:   1
 ```

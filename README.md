@@ -93,7 +93,7 @@ A failed bounds check ends a Mojo process, and `try` cannot catch it. mozz runs 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture.dark.excalidraw.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/architecture.excalidraw.svg">
-    <img src="docs/diagrams/architecture.excalidraw.svg" alt="What you call, the engine behind it, and what you get back" width="100%">
+    <img src="docs/diagrams/architecture.excalidraw.svg" alt="What you call, the engine behind it, and what you get back" width="70%">
   </picture>
 </p>
 
