@@ -394,6 +394,7 @@ def run_trials(
     replay: String = "",
     regressions: String = "",
     isolate: Bool = False,
+    label: String = "value",
 ) raises:
     """Run a test that draws its own choices; ``forall`` is built on this.
 
@@ -407,6 +408,7 @@ def run_trials(
         replay:      Run only this recorded trial.
         regressions: File that remembers failures.
         isolate:     Run in a forked child.
+        label:       What the report calls the described value.
 
     Raises:
         Error: If the trial fails, with the simplest form found.
@@ -422,7 +424,7 @@ def run_trials(
     )
     if not found:
         return
-    raise Error(_report(found.value(), show, isolate))
+    raise Error(_report(found.value(), show, isolate, label))
 
 
 def _search(
@@ -591,6 +593,7 @@ def _report(
     found: _Search,
     show: Some[def(mut Source) raises -> Bool],
     isolate: Bool,
+    label: String,
 ) raises -> String:
     """Describe a failure and how to run it again."""
 
@@ -601,11 +604,13 @@ def _report(
         var shown = attempt(show, Source(replay=tape.copy()), memory)
         return _indented(StaticString("\n").join(shown.src.notes))
 
+    var heading = String(label, ":").ascii_ljust(10)
     var out = String("mozz: property failed after ", _trials(found.trials))
     if found.flaky:
         return String(
             out,
-            ", then passed on the same value\n  value:    ",
+            ", then passed on the same value\n  ",
+            heading,
             describe(found.original),
             "\n  error:    ",
             _indented(found.flaky),
@@ -614,7 +619,7 @@ def _report(
             "\n  The property depends on something besides its input.",
         )
     var value = describe(found.best.src.tape)
-    out += String("\n  value:    ", value)
+    out += String("\n  ", heading, value)
     if found.steps > 0:
         var original = describe(found.original)
         if original != value:
@@ -642,14 +647,20 @@ def _indented(text: String) -> String:
 
 def _shortened(text: String) -> String:
     """Cut a long value; the simplified one is what matters."""
-    comptime LIMIT = 200
+    comptime MAX_CHARACTERS = 200
+    comptime MAX_LINES = 4
     var out = String()
-    var count = 0
+    var characters = 0
+    var lines = 1
     for c in text.codepoint_slices():
-        if count == LIMIT:
+        characters += 1
+        lines += Int(c == "\n")
+        if lines > MAX_LINES:
+            var left = text.count("\n") + 1 - MAX_LINES
+            return String(out, "\n            ... and ", left, " more")
+        if characters > MAX_CHARACTERS:
             return out + "..."
         out += c
-        count += 1
     return out^
 
 

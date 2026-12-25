@@ -178,9 +178,6 @@ struct Mirror(ImplicitlyCopyable):
                     Int(memory.load(at + 2)),
                 )
             )
-            # An abort leaves the enclosing spans open.
-            if src.spans[i].end < 0:
-                src.spans[i].end = len(src.tape)
         src.notes.clear()
         var text = String(
             from_utf8_lossy=memory.read(Self._NOTES, Int(memory.load(2)))
@@ -444,6 +441,12 @@ struct Source(Movable):
         if self._mirror:
             self._mirror.value().put_span(i, self.spans[i])
 
+    def _close_spans(mut self):
+        """End the spans that an error or abort left open."""
+        for i in range(len(self.spans)):
+            if self.spans[i].end < 0:
+                self.spans[i].end = len(self.tape)
+
     def checkpoint(self) -> Tuple[Int, Int]:
         """Remember the current position, for ``forget_since``.
 
@@ -467,25 +470,26 @@ struct Source(Movable):
 
     # ── Notes ─────────────────────────────────────────────────────────────────
 
-    @always_inline
-    def noting(self) -> Bool:
-        """Whether notes are kept, so callers can skip building them.
+    def note[*Ts: Writable](mut self, *parts: *Ts):
+        """Add a line to the failure report.
 
-        Returns:
-            ``False`` in ordinary trials.
-        """
-        return self._noting
+        Ordinary trials skip it without formatting anything, so it is cheap to
+        call often.
 
-    def note(mut self, text: String):
-        """Add a line to the failure report. Ignored in ordinary trials.
+        Parameters:
+            Ts: Types of the parts.
 
         Args:
-            text: Line to show.
+            parts: Values written one after the other.
         """
-        if self._noting:
-            self.notes.append(text)
-            if self._mirror:
-                self._mirror.value().put_note(text)
+        if not self._noting:
+            return
+        var line = String()
+        comptime for i in range(Ts.length):
+            line.write(parts[i])
+        self.notes.append(line)
+        if self._mirror:
+            self._mirror.value().put_note(line)
 
     def mirror_to(mut self, mirror: Mirror):
         """Also write everything to shared memory from now on.

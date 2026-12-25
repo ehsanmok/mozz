@@ -103,6 +103,7 @@ def attempt(
                 result.fail(.RAISED, RETURNED_FALSE)
         except e:
             result.fail(.RAISED, String(e))
+        result.src._close_spans()
         return result^
 
     var mirror = Mirror(memory.value())
@@ -115,6 +116,7 @@ def attempt(
 
     var outcome = run_isolated(body)
     mirror.read_into(result.src)
+    result.src._close_spans()
     if outcome.kind != OutcomeKind.RETURNED:
         result.fail(outcome.kind, outcome.message)
     return result^

@@ -327,6 +327,7 @@ from .simplify import (
     minimize_value,
 )
 from .source import Source, assume
+from .stateful import StateMachine, run_state_machine
 from .strategy import (
     Generable,
     Strategy,
