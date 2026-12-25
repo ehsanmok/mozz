@@ -1,35 +1,20 @@
-"""Typed random value generation for property-based testing.
+"""Generators and minimizers for built-in types.
 
-The ``Fuzzable`` trait enables ``forall[T: Fuzzable](...)`` to generate
-well-typed test cases.  Implementations for all primitive Mojo types ship
-with the library.
+Each ``Fuzzable*`` struct pairs a ``generate`` with a ``minimize``. They work
+with the three-function form of ``forall`` and in any code that has an
+``Xoshiro256``. For properties over your own types, ``forall[T](prop)`` and the
+strategies in ``mozz.strategy`` need neither function.
 
 Example:
     ```mojo
-    var rng = Xoshiro256(seed=99)
-    var u = FuzzableUInt16.generate(rng)   # random UInt16 (boundary-biased)
-    var s = FuzzableString.generate(rng)   # random valid UTF-8 string
-    var xs = FuzzableBytes.generate(rng)   # random List[UInt8]
-    ```
+    from mozz import FuzzableString, FuzzableUInt16
+    from mozz.rng import Xoshiro256
 
-Custom types:
-    ```mojo
-    struct Point:
-        var x: Int
-        var y: Int
-
-        @staticmethod
-        def generate(mut rng: Xoshiro256) -> Point:
-            return Point(x=FuzzableInt.generate(rng), y=FuzzableInt.generate(rng))
-
-        @staticmethod
-        def minimize(value: Point) -> List[Point]:
-            var out = List[Point]()
-            if value.x != 0:
-                out.append(Point(x=0, y=value.y))
-            if value.y != 0:
-                out.append(Point(x=value.x, y=0))
-            return out^
+    def main() raises:
+        var rng = Xoshiro256(seed=99)
+        print(FuzzableUInt16.generate(rng))  # corner cases come up often
+        print(FuzzableString.generate(rng))  # valid UTF-8
+        print(FuzzableUInt16.minimize(100))  # [0, 50, 75, 88, 94, 97, 99]
     ```
 """
 
@@ -118,12 +103,94 @@ struct FuzzableBool:
         return out^
 
 
+# ── Integers ──────────────────────────────────────────────────────────────────
+
+
+@always_inline
+def _random_integer[
+    dtype: DType
+](mut rng: Xoshiro256) -> Scalar[dtype] where dtype.is_integral():
+    """Draw an integer that is often a corner case or small.
+
+    One draw in five is within 2 of a power of two, zero or an end of the
+    range; two in five have a random bit width, so small values are common;
+    the rest are uniform.
+
+    Parameters:
+        dtype: Integer type.
+
+    Args:
+        rng: PRNG state (advanced in-place).
+
+    Returns:
+        A pseudo-random integer.
+    """
+    var bits = rng.next_u64()
+    var kind = bits % 5
+    var value = rng.next_u64()
+    if kind == 0:
+        # Powers of two include 0 (shifted out), the sign bit and, less one,
+        # the largest value.
+        var power = UInt64(1) << (value & 63) if value & 64 == 0 else UInt64(0)
+        value = power + ((value >> 8) % 5) - 2
+    elif kind <= 2:
+        value >>= (bits >> 8) & 63
+        if (bits >> 16) & 1 == 1:
+            value = ~value + 1
+    return value.cast[dtype]()
+
+
+def _simpler_integers[
+    dtype: DType
+](value: Scalar[dtype]) -> List[Scalar[dtype]] where dtype.is_integral():
+    """List values between 0 and ``value``, simplest first.
+
+    The distances to ``value`` halve down to 1, so repeatedly taking the first
+    candidate that still fails is a binary search that ends exactly on the
+    boundary.
+
+    Parameters:
+        dtype: Integer type.
+
+    Args:
+        value: Value to simplify.
+
+    Returns:
+        Candidates, or nothing for 0.
+    """
+    var out = List[Scalar[dtype]]()
+    if value == 0:
+        return out^
+    out.append(0)
+    comptime if dtype.is_signed():
+        if value < 0 and value != Scalar[dtype].min:
+            out.append(-value)
+    # Division rounds toward zero here, unlike Mojo's floor division.
+    var distance = value
+    while True:
+        distance = _halve(distance)
+        if distance == 0:
+            return out^
+        out.append(value - distance)
+
+
+@always_inline
+def _halve[
+    dtype: DType
+](value: Scalar[dtype]) -> Scalar[dtype] where dtype.is_integral():
+    """Halve, rounding toward zero."""
+    comptime if dtype.is_signed():
+        if value < 0:
+            return -(-(value + 1) >> 1) if value & 1 != 0 else value >> 1
+    return value >> 1
+
+
 struct FuzzableUInt8:
     """``Fuzzable`` implementation for ``UInt8``."""
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> UInt8:
-        """Generate a random ``UInt8`` with 20% boundary bias.
+        """Generate a ``UInt8``, favoring corner cases and small values.
 
         Args:
             rng: PRNG state (advanced in-place).
@@ -131,34 +198,19 @@ struct FuzzableUInt8:
         Returns:
             A pseudo-random ``UInt8``.
         """
-        if rng.next_below(10) < 2:  # 20% boundary
-            var boundaries: Array[UInt8, 6] = [
-                0x00,
-                0x01,
-                0x7F,
-                0x80,
-                0xFE,
-                0xFF,
-            ]
-            return boundaries[Int(rng.next_below(6))]
-        return rng.next_byte()
+        return _random_integer[DType.uint8](rng)
 
     @staticmethod
     def minimize(value: UInt8) -> List[UInt8]:
-        """Minimize toward 0: ``v`` → ``[0, v/2]`` (if distinct).
+        """List simpler values: 0 first, then ever closer to ``value``.
 
         Args:
             value: Value to minimize.
 
         Returns:
-            Simpler variants.
+            Simpler ``UInt8`` values.
         """
-        var out = List[UInt8]()
-        if value != 0:
-            out.append(0)
-        if value // 2 != value and value // 2 != 0:
-            out.append(value // 2)
-        return out^
+        return _simpler_integers(value)
 
 
 struct FuzzableUInt16:
@@ -166,7 +218,7 @@ struct FuzzableUInt16:
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> UInt16:
-        """Generate a random ``UInt16`` with 20% boundary bias.
+        """Generate a ``UInt16``, favoring corner cases and small values.
 
         Args:
             rng: PRNG state (advanced in-place).
@@ -174,38 +226,19 @@ struct FuzzableUInt16:
         Returns:
             A pseudo-random ``UInt16``.
         """
-        if rng.next_below(10) < 2:
-            var boundaries: Array[UInt16, 10] = [
-                0,
-                1,
-                127,
-                128,
-                255,
-                256,
-                32767,
-                32768,
-                65534,
-                65535,
-            ]
-            return boundaries[Int(rng.next_below(10))]
-        return UInt16(rng.next_u32() & 0xFFFF)
+        return _random_integer[DType.uint16](rng)
 
     @staticmethod
     def minimize(value: UInt16) -> List[UInt16]:
-        """Minimize toward 0.
+        """List simpler values: 0 first, then ever closer to ``value``.
 
         Args:
             value: Value to minimize.
 
         Returns:
-            Simpler variants.
+            Simpler ``UInt16`` values.
         """
-        var out = List[UInt16]()
-        if value != 0:
-            out.append(0)
-        if value // 2 != value and value // 2 != 0:
-            out.append(value // 2)
-        return out^
+        return _simpler_integers(value)
 
 
 struct FuzzableUInt32:
@@ -213,7 +246,7 @@ struct FuzzableUInt32:
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> UInt32:
-        """Generate a random ``UInt32`` with 20% boundary bias.
+        """Generate a ``UInt32``, favoring corner cases and small values.
 
         Args:
             rng: PRNG state (advanced in-place).
@@ -221,42 +254,19 @@ struct FuzzableUInt32:
         Returns:
             A pseudo-random ``UInt32``.
         """
-        if rng.next_below(10) < 2:
-            var boundaries: Array[UInt32, 14] = [
-                0,
-                1,
-                127,
-                128,
-                255,
-                256,
-                32767,
-                32768,
-                65535,
-                65536,
-                2147483647,
-                2147483648,
-                4294967294,
-                4294967295,
-            ]
-            return boundaries[Int(rng.next_below(14))]
-        return rng.next_u32()
+        return _random_integer[DType.uint32](rng)
 
     @staticmethod
     def minimize(value: UInt32) -> List[UInt32]:
-        """Minimize toward 0.
+        """List simpler values: 0 first, then ever closer to ``value``.
 
         Args:
             value: Value to minimize.
 
         Returns:
-            Simpler variants.
+            Simpler ``UInt32`` values.
         """
-        var out = List[UInt32]()
-        if value != 0:
-            out.append(0)
-        if value // 2 != value and value // 2 != 0:
-            out.append(value // 2)
-        return out^
+        return _simpler_integers(value)
 
 
 struct FuzzableUInt64:
@@ -264,7 +274,7 @@ struct FuzzableUInt64:
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> UInt64:
-        """Generate a random ``UInt64`` with 20% boundary bias.
+        """Generate a ``UInt64``, favoring corner cases and small values.
 
         Args:
             rng: PRNG state (advanced in-place).
@@ -272,46 +282,19 @@ struct FuzzableUInt64:
         Returns:
             A pseudo-random ``UInt64``.
         """
-        if rng.next_below(10) < 2:
-            var boundaries: Array[UInt64, 18] = [
-                0,
-                1,
-                127,
-                128,
-                255,
-                256,
-                32767,
-                32768,
-                65535,
-                65536,
-                2147483647,
-                2147483648,
-                4294967295,
-                4294967296,
-                9223372036854775807,
-                9223372036854775808,
-                18446744073709551614,
-                18446744073709551615,
-            ]
-            return boundaries[Int(rng.next_below(18))]
-        return rng.next_u64()
+        return _random_integer[DType.uint64](rng)
 
     @staticmethod
     def minimize(value: UInt64) -> List[UInt64]:
-        """Minimize toward 0.
+        """List simpler values: 0 first, then ever closer to ``value``.
 
         Args:
             value: Value to minimize.
 
         Returns:
-            Simpler variants.
+            Simpler ``UInt64`` values.
         """
-        var out = List[UInt64]()
-        if value != 0:
-            out.append(0)
-        if value // 2 != value and value // 2 != 0:
-            out.append(value // 2)
-        return out^
+        return _simpler_integers(value)
 
 
 struct FuzzableInt:
@@ -319,80 +302,37 @@ struct FuzzableInt:
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> Int:
-        """Generate a random ``Int`` with 20% boundary bias.
-
-        Generates values across the full signed range, including negative
-        integers.  Boundary values (0, ±1, ±2^7, ±2^31, etc.) are produced
-        with 20% probability to increase edge-case coverage.
+        """Generate an ``Int``, favoring corner cases and small values.
 
         Args:
             rng: PRNG state (advanced in-place).
 
         Returns:
-            A pseudo-random ``Int`` covering the full signed 64-bit range.
+            A pseudo-random ``Int``.
         """
-        if rng.next_below(10) < 2:
-            var boundaries: Array[Int, 25] = [
-                0,
-                1,
-                -1,
-                127,
-                -127,
-                128,
-                -128,
-                255,
-                -255,
-                256,
-                -256,
-                32767,
-                -32767,
-                32768,
-                -32768,
-                65535,
-                -65535,
-                65536,
-                -65536,
-                2147483647,
-                -2147483647,
-                2147483648,
-                -2147483648,
-                4294967295,
-                -4294967295,
-            ]
-            return boundaries[Int(rng.next_below(25))]
-        # Generate a non-negative magnitude then randomly negate it so that
-        # both positive and negative halves of the signed range are covered.
-        var magnitude = Int(rng.next_u64() >> 1)
-        return -magnitude if rng.next_bool() else magnitude
+        return _random_integer[DType.int](rng)
 
     @staticmethod
     def minimize(value: Int) -> List[Int]:
-        """Minimize toward 0.
+        """List simpler values: 0 first, then ever closer to ``value``.
 
         Args:
             value: Value to minimize.
 
         Returns:
-            Simpler variants.
+            Simpler ``Int`` values.
         """
-        var out = List[Int]()
-        if value != 0:
-            out.append(0)
-        if value < 0:
-            out.append(-value)
-        var half = value // 2
-        if half != value and half != 0:
-            out.append(half)
-        return out^
+        return _simpler_integers(value)
+
+
+# ── Text and bytes ────────────────────────────────────────────────────────────
 
 
 struct FuzzableString:
     """``Fuzzable`` implementation for ``String``.
 
-    Generates valid UTF-8 strings with up to 256 code points.  The character
-    set is weighted: 70% ASCII printable, 15% ASCII control, 15% two-byte
-    UTF-8.  Because two-byte codepoints occupy 2 bytes each, the maximum byte
-    length is 512.
+    Generates valid UTF-8 of up to 256 code points: 70% printable ASCII, 15%
+    tabs and newlines, 15% two-byte characters.
     """
 
     @staticmethod
@@ -403,128 +343,105 @@ struct FuzzableString:
             rng: PRNG state (advanced in-place).
 
         Returns:
-            A pseudo-random ``String`` of up to 256 code points (up to 512
-            bytes when two-byte UTF-8 codepoints are selected).
+            A string of up to 256 code points (at most 512 bytes).
         """
-        var length = Int(rng.next_below(257))
         var out = String()
-        var i = 0
-        while i < length:
+        for _ in range(Int(rng.next_below(257))):
             var kind = rng.next_below(20)
             if kind < 14:
-                # ASCII printable 0x20–0x7E
-                var c = UInt8(0x20 + Int(rng.next_below(0x5F)))
-                out += chr(Int(c))
-                i += 1
+                out += chr(0x20 + Int(rng.next_below(0x5F)))
             elif kind < 17:
-                # ASCII control (tab, newline, carriage return)
-                var ctrl: List[UInt8] = [0x09, 0x0A, 0x0D]
-                out += chr(Int(ctrl[Int(rng.next_below(3))]))
-                i += 1
+                out += chr([9, 10, 13][Int(rng.next_below(3))])
             else:
-                # 2-byte UTF-8 codepoint (U+0080–U+07FF)
-                var cp = UInt32(0x0080) + UInt32(rng.next_below(0x0780))
-                out += _encode_utf8_codepoint(cp)
-                i += 2
+                out += chr(0x80 + Int(rng.next_below(0x780)))
         return out^
 
     @staticmethod
     def minimize(value: String) -> List[String]:
-        """Minimize by dropping the second half or removing a character.
+        """List shorter strings, dropping whole characters only.
 
         Args:
             value: String to minimize.
 
         Returns:
-            Simpler string variants.
+            The empty string, then the string without its second half, its
+            first half, a quarter, and so on down to single characters.
         """
+        var starts = List[Int]()
+        var bytes = value.as_bytes()
+        for i in range(len(bytes)):
+            if bytes[i] & 0xC0 != 0x80:
+                starts.append(i)
+        var n = len(starts)
+        starts.append(len(bytes))
         var out = List[String]()
-        var n = value.byte_length()
         if n == 0:
             return out^
-        out.append(String(""))
-        if n > 1:
-            out.append(String(unsafe_from_utf8=value.as_bytes()[: n // 2]))
+        out.append(String())
+        var size = n // 2
+        while size > 0:
+            var end = n
+            while end > 0:
+                var start = max(0, end - size)
+                out.append(
+                    String(
+                        StringSpan(unsafe_from_utf8=bytes[: starts[start]]),
+                        StringSpan(unsafe_from_utf8=bytes[starts[end] :]),
+                    )
+                )
+                end = start
+            size //= 2
         return out^
 
 
 struct FuzzableBytes:
     """``Fuzzable`` implementation for raw bytes ``List[UInt8]``.
 
-    Generates length 0–256 byte sequences with no UTF-8 constraint.
-    Useful for raw byte fuzzing targets.
+    Generates 0 to 256 uniformly random bytes.
     """
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> List[UInt8]:
-        """Generate a random byte sequence of length 0–256.
+        """Generate a random byte sequence of length 0 to 256.
 
         Args:
             rng: PRNG state (advanced in-place).
 
         Returns:
-            A ``List[UInt8]`` of pseudo-random bytes.
+            Pseudo-random bytes.
         """
-        var length = Int(rng.next_below(257))
-        var out = List[UInt8](length=length, fill=UInt8(0))
+        var out = List[UInt8]()
+        out.resize(unsafe_uninit_length=Int(rng.next_below(257)))
         rng.fill(out)
         return out^
 
     @staticmethod
     def minimize(value: List[UInt8]) -> List[List[UInt8]]:
-        """Minimize by halving or truncating.
+        """List shorter byte sequences.
 
         Args:
             value: Bytes to minimize.
 
         Returns:
-            Simpler byte sequences.
+            The empty list, then ``value`` without its second half, its first
+            half, a quarter, and so on down to single bytes.
         """
-        var out = List[List[UInt8]]()
         var n = len(value)
+        var out = List[List[UInt8]]()
         if n == 0:
             return out^
         out.append(List[UInt8]())
-        if n > 1:
-            out.append(List[UInt8](value[: n // 2]))
+        var size = n // 2
+        while size > 0:
+            var end = n
+            while end > 0:
+                var start = max(0, end - size)
+                var shorter = List[UInt8](value[:start])
+                shorter.extend(value[end:])
+                out.append(shorter^)
+                end = start
+            size //= 2
         return out^
-
-
-# ── UTF-8 encoding helper ─────────────────────────────────────────────────────
-
-
-def _encode_utf8_codepoint(cp: UInt32) -> String:
-    """Encode a Unicode codepoint as a UTF-8 ``String``.
-
-    Handles 1–3 byte encodings (covers BMP).  Codepoints above U+FFFF are
-    clamped to U+FFFD (replacement character).
-
-    Args:
-        cp: Unicode codepoint value.
-
-    Returns:
-        UTF-8 encoded string for the codepoint.
-    """
-    if cp < 0x80:
-        return chr(Int(cp))
-    elif cp < 0x800:
-        var b0 = UInt8(0xC0 | (cp >> 6))
-        var b1 = UInt8(0x80 | (cp & 0x3F))
-        var s = String()
-        s += chr(Int(b0))
-        s += chr(Int(b1))
-        return s^
-    elif cp < 0x10000:
-        var b0 = UInt8(0xE0 | (cp >> 12))
-        var b1 = UInt8(0x80 | ((cp >> 6) & 0x3F))
-        var b2 = UInt8(0x80 | (cp & 0x3F))
-        var s = String()
-        s += chr(Int(b0))
-        s += chr(Int(b1))
-        s += chr(Int(b2))
-        return s^
-    else:
-        return chr(0xFFFD)  # replacement character
 
 
 # ── Parametric generator / minimizer ──────────────────────────────────────────

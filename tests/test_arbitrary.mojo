@@ -201,6 +201,65 @@ def test_fuzzable_bytes_minimize() raises:
     assert_true(has_empty)
 
 
+def test_integer_minimize_reaches_the_boundary() raises:
+    """Taking the first failing candidate must end exactly on the limit.
+
+    0.2.3 only halved, so it stopped between the limit and twice the limit.
+    """
+
+    def search(start: Int, fails: Some[def(Int) -> Bool]) -> Int:
+        var current = start
+        while True:
+            var next = current
+            for candidate in FuzzableInt.minimize(current):
+                if fails(candidate):
+                    next = candidate
+                    break
+            if next == current:
+                return current
+            current = next
+
+    assert_equal(search(987_654_321, lambda (v: Int) -> Bool: v >= 100), 100)
+    assert_equal(search(-987_654_321, lambda (v: Int) -> Bool: v <= -7), -7)
+    assert_equal(search(Int.min, lambda (v: Int) -> Bool: v < 0), -1)
+    assert_equal(search(Int.max, lambda (v: Int) -> Bool: v > 1), 2)
+
+
+def test_integers_hit_corner_cases() raises:
+    var rng = Xoshiro256(seed=21)
+    var low = False
+    var high = False
+    var one = False
+    for _ in range(5_000):
+        var v = FuzzableInt.generate(rng)
+        low |= v == Int.min
+        high |= v == Int.max
+        one |= v == 1
+    assert_true(low and high and one)
+
+
+def test_string_characters_are_not_double_encoded() raises:
+    """0.2.3 encoded each byte of a character as a character of its own."""
+    var rng = Xoshiro256(seed=13)
+    var wide = 0
+    for _ in range(200):
+        var s = FuzzableString.generate(rng)
+        assert_true(s.byte_length() <= 512)
+        for c in s.codepoints():
+            var v = Int(c)
+            assert_true(v < 0x800)
+            wide += Int(v >= 0x100)
+    assert_true(wide > 0)
+
+
+def test_string_minimize_keeps_characters_whole() raises:
+    """0.2.3 could cut a two-byte character in half."""
+    var smaller = FuzzableString.minimize("aéb")
+    assert_equal(smaller, ["", "aé", "ab", "éb"])
+    for s in FuzzableString.minimize("ééééé"):
+        _ = String(from_utf8=s.as_bytes())  # raises if malformed
+
+
 def main() raises:
     print("=" * 60)
     print("test_arbitrary.mojo")
