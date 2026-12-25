@@ -66,7 +66,7 @@ print(config.max_runs)
 | `replay` | `""` | Test only this value, from the replay line of a report |
 | `regressions` | `""` | File of remembered failures |
 | `isolate` | `False` | Run in a child process, so that an abort is a failure |
-| `shrink` | | A `ShrinkStrategy`; excludes `examples`, `regressions` and `isolate` |
+| `shrink` | | A `ShrinkStrategy`; excludes `examples` |
 
 `run_state_machine` takes `max_steps`, 50 by default, and all of the above except `examples` and `shrink`.
 
