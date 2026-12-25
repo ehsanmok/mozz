@@ -349,6 +349,11 @@ struct Shrinker(Movable):
             var middle = low + (high - low) // 2
             if not attempt_value(self, middle):
                 low = middle
+        # Or it may depend on a few bits, so clear the others from the top.
+        for bit in range(63, -1, -1):
+            var mask = UInt64(1) << UInt64(bit)
+            if current(self) & mask != 0:
+                _ = attempt_value(self, current(self) & ~mask)
         # It may also need a certain parity or multiple, which bisection
         # misses. Walk down in small steps, speeding up while that works.
         for step in range(UInt64(1), UInt64(9)):

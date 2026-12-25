@@ -196,6 +196,17 @@ __extension Tuple(_Container):
             src.end()
 
 
+__extension SIMD(_Container):
+    @staticmethod
+    def _draw_into[
+        o: MutOrigin
+    ](slot: Pointer[Self, o], mut src: Source) raises:
+        var out = Self(0)
+        for lane in range(len(out)):
+            out[lane] = _draw_type[Scalar[Self.dtype]](src)
+        slot.unsafe_write(out)
+
+
 comptime _MAX_LENGTH = 32
 """Most elements in a derived container."""
 

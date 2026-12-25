@@ -76,6 +76,15 @@ def test_integers_with_gaps() raises:
     )
 
 
+def test_integers_that_need_certain_bits() raises:
+    assert_equal(
+        _minimum(
+            integers(0, 1 << 40), lambda (v: Int) -> Bool: v & 0x804 == 0x804
+        ),
+        "2052",
+    )
+
+
 def test_floats_prefer_whole_numbers() raises:
     assert_equal(
         _minimum(floats(), lambda (v: Float64) -> Bool: v > 1.3), "2.0"
