@@ -103,6 +103,10 @@ Five steps, with the numbers that matter. When the buffer is full, `push` overwr
 
 Each trial starts from a new machine and runs up to `max_steps` steps, 50 by default.
 
+![One trial: a new machine takes steps, comparing system and model after each, and a failure is shrunk](../diagrams/state-machine.excalidraw.svg)
+
+One trial is a loop. `step` picks an operation and runs it on the system and on the model, then `check` runs. A trial that reaches its length passes. The first mismatch ends it, and mozz shrinks the list of steps.
+
 ## Without a model
 
 A model is not required. Many structures have an invariant that says enough:

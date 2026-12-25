@@ -61,6 +61,10 @@ after the fix:  fine
 
 A useful habit is to copy each crash file to `tests/crashes/` with the fix, and let the test suite call `replay(target, "tests/crashes")`.
 
+![From a fuzz crash to a regression test that replays the saved input](../diagrams/crash-to-test.excalidraw.svg)
+
+The saved file is what carries the bug from the fuzzer to the test suite. Once it is in `tests/crashes/`, every run replays it, and the test fails again if the bug comes back.
+
 Each input runs in a process of its own, so one that still aborts does not hide the rest. The error lists all that fail.
 
 ## Looking at a crash yourself
