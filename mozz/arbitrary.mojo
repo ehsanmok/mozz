@@ -17,10 +17,12 @@ def main() raises:
 ```
 """
 
+from std.os import abort
+
 from .derive import _draw_type
 from .rng import Xoshiro256
 from .simplify import minimize_value
-from .source import Source
+from .source import REJECTED, Source
 
 
 # ── Fuzzable trait ─────────────────────────────────────────────────────────────
@@ -447,6 +449,10 @@ struct FuzzableBytes:
 # ── Any type ──────────────────────────────────────────────────────────────────
 
 
+comptime _MAX_REJECTIONS = 10_000
+"""Draws that `Gen` lets a type turn down before giving up."""
+
+
 struct Gen[T: ImplicitlyCopyable & Deinitable]:
     """Generator and minimizer for a type, derived from its fields.
 
@@ -475,7 +481,8 @@ struct Gen[T: ImplicitlyCopyable & Deinitable]:
             rng: PRNG state (advanced in-place).
 
         Returns:
-            A pseudo-random value.
+            A pseudo-random value. Aborts if an `Arbitrary` part of the type
+            raises an error of its own or turns down every draw.
         """
         comptime if Self.T == Int:
             return rebind_var[Self.T](FuzzableInt.generate(rng))
@@ -483,13 +490,19 @@ struct Gen[T: ImplicitlyCopyable & Deinitable]:
             return rebind_var[Self.T](FuzzableString.generate(rng))
         else:
             var src = Source(rng)
-            while True:
+            var reason = String()
+            for _ in range(_MAX_REJECTIONS):
                 try:
                     var value = _draw_type[Self.T](src)
                     rng = src.rng
                     return value^
-                except:
-                    continue  # an Arbitrary field turned the draw down
+                except e:
+                    # An Arbitrary field may turn a draw down with assume().
+                    reason = String(e)
+                    if reason != REJECTED:
+                        break
+            # This function cannot raise, and has no value to return.
+            abort(String("mozz: Gen could not generate a value: ", reason))
 
     @staticmethod
     def minimize(value: Self.T) -> List[Self.T]:

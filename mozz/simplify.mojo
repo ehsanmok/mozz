@@ -24,6 +24,7 @@ def main() raises:
 """
 
 from std.builtin.rebind import downcast
+from std.collections import Set
 from std.math import isfinite, trunc
 from std.memory import MaybeUninit
 from std.sys import size_of
@@ -33,7 +34,7 @@ from .arbitrary import (
     FuzzableString,
     _simpler_integers,
 )
-from .derive import _FLOATS, _INTEGERS, _position
+from .derive import Arbitrary, _FLOATS, _INTEGERS, _position
 from .strategy import Generable
 
 
@@ -252,9 +253,12 @@ def compose_shrink[
 def minimize_value[T: Copyable & Deinitable](value: T) -> List[T]:
     """List simpler forms of a value, derived from its type.
 
-    Handles numbers, `Bool`, `String`, `List`, `Optional` and structs
-    of these, and calls `minimize` on types that are `Fuzzable`. Anything
-    else has no simpler form.
+    Handles numbers, `Bool`, `String`, `List`, `Optional`, `Dict`, `Set` and
+    structs of these, and calls `minimize` on types that are `Fuzzable`.
+
+    Anything else has no simpler form. That includes `Arbitrary` types and
+    structs with a private field, one whose name starts with an underscore:
+    changing a field on its own could break a rule the type relies on.
 
     Parameters:
         T: The type.
@@ -294,7 +298,7 @@ def minimize_value[T: Copyable & Deinitable](value: T) -> List[T]:
     elif conforms_to(T, _Shrinks):
         comptime C = downcast[T, _Shrinks & Copyable & Deinitable]
         return rebind_var[List[T]](rebind[C](value)._simpler())
-    elif reflect[T].is_struct():
+    elif _has_open_fields[T]():
         comptime types = reflect[T].field_types()
         var out = List[T]()
         comptime for i in range(reflect[T].field_count()):
@@ -306,6 +310,18 @@ def minimize_value[T: Copyable & Deinitable](value: T) -> List[T]:
         return out^
     else:
         return List[T]()
+
+
+def _has_open_fields[T: AnyType]() -> Bool:
+    """Whether the fields of `T` can be changed one at a time."""
+    comptime if conforms_to(T, Arbitrary) or not reflect[T].is_struct():
+        return False
+    else:
+        comptime names = reflect[T].field_names()
+        comptime for i in range(reflect[T].field_count()):
+            comptime if names[i].startswith("_"):
+                return False
+        return True
 
 
 trait _Shrinks:
@@ -343,6 +359,53 @@ __extension Optional(_Shrinks):
                 out.append(None)
                 for var simpler in minimize_value(present.value()):
                     out.append(Optional(simpler^))
+            return rebind_var[List[Self]](out^)
+
+
+__extension Dict(_Shrinks):
+    def _simpler(self) -> List[Self]:
+        """Drop everything, then each entry on its own."""
+        comptime K = downcast[Self.K, KeyElement & Generable]
+        comptime V = downcast[Self.V, Generable]
+        comptime if not conforms_to(Self.K, Generable) or not conforms_to(
+            Self.V, Generable
+        ) or Self.S != Dict[K, V].S:
+            return List[Self]()
+        else:
+            ref whole = rebind[Dict[K, V]](self)
+            var out = List[Dict[K, V]]()
+            if len(whole) > 0:
+                out.append(Dict[K, V]())
+            for skipped in range(len(whole) if len(whole) > 1 else 0):
+                var smaller = Dict[K, V]()
+                var i = 0
+                for item in whole.items():
+                    if i != skipped:
+                        smaller[item.key.copy()] = item.value.copy()
+                    i += 1
+                out.append(smaller^)
+            return rebind_var[List[Self]](out^)
+
+
+__extension Set(_Shrinks):
+    def _simpler(self) -> List[Self]:
+        """Drop everything, then each element on its own."""
+        comptime E = downcast[Self.T, KeyElement & Generable]
+        comptime if not conforms_to(Self.T, Generable) or Self != Set[E]:
+            return List[Self]()
+        else:
+            ref whole = rebind[Set[E]](self)
+            var out = List[Set[E]]()
+            if len(whole) > 0:
+                out.append(Set[E]())
+            for skipped in range(len(whole) if len(whole) > 1 else 0):
+                var smaller = Set[E]()
+                var i = 0
+                for item in whole:
+                    if i != skipped:
+                        smaller.add(item.copy())
+                    i += 1
+                out.append(smaller^)
             return rebind_var[List[Self]](out^)
 
 

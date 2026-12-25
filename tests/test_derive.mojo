@@ -1,6 +1,8 @@
 """Tests for derived generators, derived minimizers and shrink strategies."""
 
-from std.collections import Set
+from std.collections import Deque, Set
+from std.os import abort
+from std.tempfile import TemporaryDirectory
 from std.testing import (
     TestSuite,
     assert_equal,
@@ -18,6 +20,7 @@ from mozz import (
     ShrinkStrategy,
     Source,
     arbitrary,
+    assume,
     compose_shrink,
     find,
     forall,
@@ -27,6 +30,7 @@ from mozz import (
     sample,
     show_value,
 )
+from mozz.isolate import OutcomeKind, run_isolated
 from mozz.rng import Xoshiro256
 
 
@@ -301,6 +305,105 @@ def test_shrink_strategy_keeps_the_same_failure() raises:
             shrink=NeutralShrink[Int](),
             seed=1,
         )
+
+
+def test_fuzzable_types_remember_failures() raises:
+    with TemporaryDirectory() as dir:
+        var file = dir + "/even.txt"
+        with assert_raises(contains="Even(value=300)"):
+            forall[Even](
+                lambda (e: Even) -> Bool: e.value < 300,
+                seed=1,
+                regressions=file,
+            )
+        # A single trial finds it again only by reading the file.
+        with assert_raises(contains="failed after 1 trial\n"):
+            forall[Even](
+                lambda (e: Even) -> Bool: e.value < 300,
+                trials=1,
+                seed=2,
+                regressions=file,
+            )
+
+
+def test_fuzzable_types_can_be_isolated() raises:
+    def prop(e: Even) -> Bool:
+        if e.value >= 300:
+            abort("too large")
+        return True
+
+    with assert_raises(contains="value:    Even(value=300)\n"):
+        forall[Even](prop, seed=1, isolate=True)
+    with assert_raises(contains="failed on examples[0]"):
+        forall[Even](prop, examples=[Even(400)], isolate=True)
+
+
+def test_own_shrinking_reports_a_flaky_failure() raises:
+    var calls = 0
+
+    def prop(v: Int) raises {mut calls} -> Bool:
+        calls += 1
+        if calls == 5:
+            raise Error("only once")
+        return True
+
+    try:
+        forall(integers(), prop, shrink=NeutralShrink[Int](), seed=1)
+    except e:
+        assert_true("then passed on the same value" in String(e), String(e))
+        assert_true("only once" in String(e), String(e))
+        return
+    raise Error("expected a failure")
+
+
+def test_minimize_value_keeps_containers_whole() raises:
+    var stock: Dict[String, Int] = {"a": 1, "b": 2}
+    var simpler = minimize_value(stock)
+    assert_equal(show_value(simpler), "[{}, {'b': 2}, {'a': 1}]")
+    assert_true("a" in simpler[2] and "a" not in simpler[1])
+    var tags: Set[Int] = {1, 2}
+    assert_equal(show_value(minimize_value(tags)), "[{}, {2}, {1}]")
+    assert_equal(len(minimize_value(Set[Int]())), 0)
+    # The standard library's own structs have rules of their own.
+    var queue = Deque[Int](1, 2)
+    assert_equal(len(minimize_value(queue)), 0)
+
+
+def test_minimize_value_respects_arbitrary() raises:
+    assert_equal(len(minimize_value(Interval(5, 9))), 0)
+
+
+@fieldwise_init
+struct Picky(Arbitrary, ImplicitlyCopyable):
+    var value: Int
+
+    @staticmethod
+    def arbitrary(mut src: Source) raises -> Self:
+        var value = src.draw(integers(0, 9))
+        assume(value == 3)
+        return Self(value)
+
+
+@fieldwise_init
+struct Broken(Arbitrary, ImplicitlyCopyable):
+    var value: Int
+
+    @staticmethod
+    def arbitrary(mut src: Source) raises -> Self:
+        raise Error("no table loaded")
+
+
+def test_gen_gives_up_on_an_error() raises:
+    var rng = Xoshiro256(seed=1)
+    assert_equal(Gen[Picky].generate(rng).value, 3)
+
+    def body() raises:
+        var rng = Xoshiro256(seed=1)
+        _ = Gen[Broken].generate(rng)
+
+    var outcome = run_isolated(body, timeout_ms=5_000)
+    assert_true(outcome.kind == OutcomeKind.ABORTED)
+    assert_true("no table loaded" in outcome.message, outcome.message)
 
 
 def main() raises:
