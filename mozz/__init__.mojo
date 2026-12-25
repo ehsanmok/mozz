@@ -298,7 +298,14 @@ from .arbitrary import (
     Gen,
 )
 from .minimize import minimize_bytes
-from .property import forall, forall_bytes
+from .property import (
+    distribution,
+    find,
+    forall,
+    forall_bytes,
+    run_trials,
+    sample,
+)
 from .isolate import Outcome, OutcomeKind, run_isolated
 from .runner import (
     Crash,
