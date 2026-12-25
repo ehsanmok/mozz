@@ -27,6 +27,7 @@ because shrinking works on the random choices and not on the value. See
 from std.builtin.rebind import downcast
 from std.math import ceil, floor, isfinite, nan
 from std.memory import MaybeUninit, bitcast
+from std.sys import size_of
 from std.utils.numerics import FPUtils
 
 from .source import REJECTED, Source
@@ -247,6 +248,8 @@ def _draw_integer[
     """
     if low >= high:
         return low
+    comptime if size_of[Scalar[dtype]]() > 8:
+        return _draw_wide_integer(src, low, high)
     # Wrapping 64-bit arithmetic keeps every width and sign exact.
     var lo = low.cast[DType.uint64]()
     var hi = high.cast[DType.uint64]()
@@ -258,6 +261,45 @@ def _draw_integer[
                 return (0 - src.choose_near(0 - lo)).cast[dtype]()
             return src.choose_near(hi).cast[dtype]()
     return (lo + src.choose_near(hi - lo)).cast[dtype]()
+
+
+def _draw_wide_integer[
+    dtype: DType
+](mut src: Source, low: Scalar[dtype], high: Scalar[dtype]) -> Scalar[
+    dtype
+] where dtype.is_integral():
+    """Like `_draw_integer`, for more than 64 bits."""
+    comptime Wide = DType.uint128 if size_of[
+        Scalar[dtype]
+    ]() == 16 else DType.uint256
+    comptime assert Wide.is_integral()
+    var lo = low.cast[Wide]()
+    var hi = high.cast[Wide]()
+    comptime if dtype.is_signed():
+        if high <= 0:
+            return (hi - _draw_words(src, hi - lo)).cast[dtype]()
+        if low < 0:
+            if src.choose(1) == 1:
+                return (0 - _draw_words(src, 0 - lo)).cast[dtype]()
+            return _draw_words(src, hi).cast[dtype]()
+    return (lo + _draw_words(src, hi - lo)).cast[dtype]()
+
+
+def _draw_words[
+    dtype: DType
+](mut src: Source, limit: Scalar[dtype]) -> Scalar[
+    dtype
+] where dtype.is_integral():
+    """Draw from 0 to `limit`, a 64-bit word at a time, the highest first."""
+    var out = Scalar[dtype](0)
+    # While the words so far equal those of the limit, the next one is bounded.
+    var at_limit = True
+    for i in range(size_of[Scalar[dtype]]() // 8 - 1, -1, -1):
+        var most = (limit >> Scalar[dtype](64 * i)).cast[DType.uint64]()
+        var word = src.choose_near(most if at_limit else UInt64.max)
+        at_limit = at_limit and word == most
+        out = (out << 64) | word.cast[dtype]()
+    return out
 
 
 struct Scalars[dtype: DType](Strategy) where dtype.is_integral():

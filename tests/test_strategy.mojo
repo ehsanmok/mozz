@@ -15,6 +15,7 @@ from mozz import (
     binary,
     booleans,
     dicts,
+    find,
     floats,
     from_function,
     integers,
@@ -277,6 +278,40 @@ def test_show_value() raises:
     assert_equal(show_value(("x", 1)), "('x', 1)")
     assert_equal(show_value(Optional[String]("q")), "'q'")
     assert_equal(show_value({"k": 1}), "{'k': 1}")
+
+
+def test_wide_integers_stay_in_range() raises:
+    var low = UInt128(1) << 70
+    for v in sample(scalars[DType.uint128](low, low + 10), 500, seed=1):
+        assert_true(v >= low and v <= low + 10, String(v))
+    var bound = Int256(1) << 200
+    var signs = [0, 0]
+    for v in sample(scalars[DType.int256](-bound, bound), 500, seed=1):
+        assert_true(v >= -bound and v <= bound, String(v))
+        signs[Int(v < 0)] += 1
+    assert_true(signs[0] > 100 and signs[1] > 100)
+    for v in sample(scalars[DType.int128](high=Int128(-5)), 500, seed=1):
+        assert_true(v <= -5, String(v))
+
+
+def test_wide_integers_shrink_to_the_boundary() raises:
+    var least = (UInt256(1) << 130) + 7
+    assert_equal(
+        find(
+            scalars[DType.uint256](),
+            lambda (v: UInt256) {var least} -> Bool: v >= least,
+            seed=1,
+        ),
+        least,
+    )
+    assert_equal(
+        find(
+            scalars[DType.int128](),
+            lambda (v: Int128) -> Bool: v < -(Int128(1) << 100),
+            seed=1,
+        ),
+        -(Int128(1) << 100) - 1,
+    )
 
 
 def main() raises:

@@ -8,6 +8,7 @@ and the host can rebuild any one of them from its number.
 from std.bit import count_leading_zeros
 from std.builtin.rebind import downcast
 from std.memory import MaybeUninit, bitcast
+from std.sys import size_of
 from std.utils.numerics import FPUtils
 
 from ..derive import _FLOATS, _INTEGERS, _position
@@ -318,6 +319,10 @@ def draw_integer[
     Returns:
         The integer.
     """
+    comptime assert size_of[Scalar[dtype]]() <= 8, (
+        "mozz.gpu: integers wider than 64 bits are not supported; implement"
+        " DeviceArbitrary for the struct that contains one"
+    )
     var lo = low.cast[DType.uint64]()
     var hi = high.cast[DType.uint64]()
     comptime if dtype.is_signed():

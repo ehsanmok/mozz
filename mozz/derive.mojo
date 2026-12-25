@@ -27,7 +27,6 @@ def main() raises:
 from std.builtin.rebind import downcast
 from std.collections import Set
 from std.memory import MaybeUninit
-from std.sys import size_of
 
 from .arbitrary import Fuzzable
 from .rng import Xoshiro256
@@ -268,12 +267,9 @@ def _construct[
     comptime if integer >= 0:
         comptime dtype = _INTEGERS[integer]
         comptime assert dtype.is_integral()
-        var number: Scalar[dtype]
-        comptime if size_of[Scalar[dtype]]() > 8:
-            number = _draw_wide_integer[dtype](src)
-        else:
-            number = _draw_integer(src, Scalar[dtype].min, Scalar[dtype].max)
-        slot.unsafe_bitcast[Scalar[dtype]]().unsafe_write(number)
+        slot.unsafe_bitcast[Scalar[dtype]]().unsafe_write(
+            _draw_integer(src, Scalar[dtype].min, Scalar[dtype].max)
+        )
     elif float >= 0:
         comptime dtype = _FLOATS[float]
         comptime assert dtype.is_floating_point()
@@ -322,19 +318,3 @@ def _position[T: AnyType, dtypes: List[DType]]() -> Int:
         comptime if T == Scalar[dtypes[i]]:
             return i
     return -1
-
-
-def _draw_wide_integer[
-    dtype: DType
-](mut src: Source) -> Scalar[dtype] where dtype.is_integral():
-    """Draw an integer of more than 64 bits, a word at a time."""
-    comptime words = size_of[Scalar[dtype]]() // 8
-    var negative = False
-    comptime if dtype.is_signed():
-        negative = src.choose(1) == 1
-    var size = Scalar[dtype](0)
-    for i in range(words):
-        # Leave the sign bit alone.
-        var limit = UInt64.max >> UInt64(Int(dtype.is_signed() and i == 0))
-        size = (size << 64) | src.choose_near(limit).cast[dtype]()
-    return ~size if negative else size
