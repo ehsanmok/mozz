@@ -297,7 +297,15 @@ from .arbitrary import (
     FuzzableBytes,
     Gen,
 )
-from .isolate import Outcome, OutcomeKind, run_isolated
 from .minimize import minimize_bytes
 from .property import forall, forall_bytes
-from .runner import FuzzConfig, FuzzTarget, fuzz
+from .isolate import Outcome, OutcomeKind, run_isolated
+from .runner import (
+    Crash,
+    FuzzConfig,
+    FuzzReport,
+    FuzzTarget,
+    fuzz,
+    replay,
+    run_fuzz,
+)

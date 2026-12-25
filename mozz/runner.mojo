@@ -1,61 +1,100 @@
-"""Main fuzzing loop, configuration, and crash handling.
+"""The fuzzing loop, its configuration, and crash handling.
 
-``fuzz()`` is the primary entry point.  It drives the mutation loop,
-classifies exceptions as valid rejections or crashes, grows the corpus
-when interesting inputs are found, and saves crashes to disk.
+``fuzz()`` mutates inputs, runs a target on them, and saves whatever breaks
+it. An error the target raises is a normal rejection unless its text looks
+like a failed assertion. An abort, a segfault or a hang is always a crash.
+
+By default the target runs in a forked child. The child runs the whole
+campaign and keeps its progress in shared memory, so isolation costs one
+``fork()`` per run plus one per process-ending crash, not one per input.
 
 Example:
     ```mojo
-    from mozz import fuzz, FuzzConfig
+    from mozz import FuzzConfig, fuzz
 
     def target(data: List[UInt8]) raises:
-        _ = some_parser(data)   # must raise on bad input, not panic
+        if len(data) > 3 and data[0] == 0x7F:
+            raise Error("bad magic")
 
     def main() raises:
         fuzz(target, FuzzConfig(max_runs=100_000, seed=42))
     ```
 """
 
-from .rng import Xoshiro256
+from std.bit import count_leading_zeros
+from std.collections import Set
+from std.memory import unsafe_memcpy
+from std.os import remove
+from std.os.path import exists, isdir
+from std.time import perf_counter_ns, sleep
+
+from .corpus import (
+    Corpus,
+    _hash_bytes,
+    _list_bin_files,
+    _mkdir,
+    _read_file,
+    _write_file,
+    _zero_pad,
+)
+from .isolate import (
+    OutcomeKind,
+    SharedMemory,
+    _exit_child,
+    _fork,
+    _kill_child,
+    _poll_child,
+    _silence_output,
+    run_isolated,
+)
+from .minimize import ddmin
 from .mutator import MutatorChain, default_mutator
-from .corpus import Corpus, _fnv1a64, _mkdir, _write_file, _zero_pad
+from .rng import _GAMMA, _mix64, Xoshiro256, resolve_seed
 
 
 comptime FuzzTarget = def(List[UInt8]) raises thin -> None
+"""A plain function that can be fuzzed. ``fuzz()`` also accepts closures."""
 
 
-struct FuzzConfig:
-    """Configuration for a fuzzing run.
+# ── Configuration ─────────────────────────────────────────────────────────────
 
-    Fields:
-        max_runs:      Total number of mutation iterations (default 100 000).
-        max_input_len: Maximum length of a mutated input in bytes
-                       (default 65 540 — covers a max-sized WS frame).
-        seed:          PRNG seed; 0 picks a non-deterministic seed from a
-                       stack address.
-        corpus_dir:    If non-empty, load seeds from this directory before
-                       the run and save new interesting seeds to it.
-        crash_dir:     Directory where crashing inputs are saved
-                       (default ``".mozz_crashes"``).
-        verbose:       Print progress and final summary to stdout
-                       (default ``True``).
-        report_file:   If non-empty, write the final summary to this file
-                       in addition to stdout (default ``""``).  The file is
-                       created or overwritten; intermediate directories must
-                       already exist.
-        timeout_ms:    Per-iteration timeout in milliseconds; 0 = no timeout
-                       (timeout enforcement is not implemented in v0.1.0 —
-                       the field is reserved for future use).
-    """
+
+struct FuzzConfig(Copyable):
+    """Configuration for a fuzzing run."""
 
     var max_runs: Int
+    """Number of inputs to try."""
     var max_input_len: Int
+    """Longest input to generate, in bytes."""
     var seed: UInt64
+    """PRNG seed; 0 picks a fresh one, which the report prints."""
     var corpus_dir: String
+    """Load seeds from here and save new ones back; empty keeps the corpus in
+    memory."""
     var crash_dir: String
+    """Where crashing inputs are saved; empty saves nothing."""
     var verbose: Bool
+    """Print progress and the final report."""
     var report_file: String
+    """Also write the final report to this file."""
     var timeout_ms: Int
+    """Treat an input that runs longer than this as a hang; 0 never does.
+    Needs ``isolate``."""
+    var isolate: Bool
+    """Run the target in a forked child, so aborts and hangs are caught. The
+    child's own output is hidden. Turn it off to see prints from the target, or
+    for a target that relies on threads or a GPU driver started before
+    ``fuzz()`` or must change memory the caller can see."""
+    var workers: Int
+    """Number of processes to fuzz with. Each has its own seed and corpus and
+    a share of ``max_runs``. Needs ``isolate``."""
+    var minimize: Bool
+    """Shrink each distinct crash before saving it."""
+    var max_aborts: Int
+    """Stop a worker after this many process-ending crashes, each of which
+    costs a new ``fork()``."""
+    var mutator: MutatorChain
+    """How inputs are changed."""
 
     def __init__(
         out self,
@@ -67,21 +106,31 @@ struct FuzzConfig:
         verbose: Bool = True,
         report_file: String = "",
         timeout_ms: Int = 0,
+        *,
+        isolate: Bool = True,
+        workers: Int = 1,
+        minimize: Bool = True,
+        max_aborts: Int = 100,
+        dictionary: List[String] = List[String](),
+        var mutator: MutatorChain = default_mutator(),
     ):
         """Create a ``FuzzConfig``.
 
         Args:
-            max_runs:      Number of fuzz iterations.
-            max_input_len: Maximum mutated input size (bytes).
-            seed:          PRNG seed (0 = non-deterministic).
-            corpus_dir:    Directory for persistent corpus (empty = in-memory
-                           only).
-            crash_dir:     Directory to save crash inputs.
-            verbose:       Print progress and final summary to stdout.
-            report_file:   Path to write the final report to (empty = no
-                           file output).
-            timeout_ms:    Per-call timeout (reserved; not enforced in
-                           v0.1.0).
+            max_runs:      Number of inputs to try.
+            max_input_len: Longest input to generate, in bytes.
+            seed:          PRNG seed (0 = pick one).
+            corpus_dir:    Directory for a persistent corpus (empty = none).
+            crash_dir:     Directory to save crash inputs (empty = none).
+            verbose:       Print progress and the final report.
+            report_file:   Path to write the final report to (empty = none).
+            timeout_ms:    Per-input time limit (0 = none).
+            isolate:       Run the target in a forked child.
+            workers:       Number of processes to fuzz with.
+            minimize:      Shrink crashes before saving them.
+            max_aborts:    Stop a worker after this many aborts and hangs.
+            dictionary:    Words of the input format to insert.
+            mutator:       Mutators and their weights.
         """
         self.max_runs = max_runs
         self.max_input_len = max_input_len
@@ -91,252 +140,448 @@ struct FuzzConfig:
         self.verbose = verbose
         self.report_file = report_file
         self.timeout_ms = timeout_ms
+        self.isolate = isolate
+        self.workers = workers
+        self.minimize = minimize
+        self.max_aborts = max_aborts
+        self.mutator = mutator^.with_dictionary(dictionary)
 
 
-struct _Stats:
-    """Accumulated statistics for a fuzzing run."""
+# ── Results ───────────────────────────────────────────────────────────────────
 
+
+struct Crash(Copyable, Writable):
+    """One distinct crash. Crashes with the same message count as one."""
+
+    var kind: OutcomeKind
+    """How the target failed."""
+    var message: String
+    """The error or abort text."""
+    var input: List[UInt8]
+    """The input, minimized unless that was turned off."""
+    var original: List[UInt8]
+    """The input as first found."""
+    var hits: Int
+    """How many inputs triggered it."""
+    var path: String
+    """Where the input was saved; empty if it was not."""
+    var reproducible: Bool
+    """Whether the input fails on its own. ``False`` means the failure needed
+    state left behind by earlier inputs."""
+
+    @doc_hidden
+    def __init__(
+        out self, kind: OutcomeKind, var message: String, var input: List[UInt8]
+    ):
+        self.kind = kind
+        self.message = message^
+        self.original = input.copy()
+        self.input = input^
+        self.hits = 1
+        self.path = ""
+        self.reproducible = True
+
+    def write_to(self, mut writer: Some[Writer]):
+        """Write the message, the input and where it was saved.
+
+        Args:
+            writer: Destination.
+        """
+        writer.write(self.kind, ": ", self.message, "\n")
+        writer.write("[mozz]   input:  ", len(self.input), " bytes")
+        if len(self.original) > len(self.input):
+            writer.write(" (minimized from ", len(self.original), ")")
+        writer.write(": ")
+        write_bytes_literal(writer, self.input)
+        writer.write("\n[mozz]   hits:   ", self.hits)
+        if not self.reproducible:
+            writer.write(
+                "\n[mozz]   note:   does not fail on its own; the target keeps"
+                " state between inputs"
+            )
+        if self.path:
+            writer.write(
+                "\n[mozz]   saved:  ",
+                self.path,
+                '\n[mozz]   replay: replay(target, "',
+                self.path,
+                '")',
+            )
+
+
+def write_bytes_literal(
+    mut writer: Some[Writer], data: List[UInt8], limit: Int = 64
+):
+    """Write bytes as text where printable and ``\\xNN`` elsewhere.
+
+    Args:
+        writer: Destination.
+        data:   Bytes to show.
+        limit:  Show at most this many.
+    """
+    comptime HEX = "0123456789abcdef"
+    writer.write('"')
+    for i in range(min(len(data), limit)):
+        var b = data[i]
+        if b == 0x22 or b == 0x5C:
+            writer.write("\\", chr(Int(b)))
+        elif b >= 0x20 and b < 0x7F:
+            writer.write(chr(Int(b)))
+        else:
+            writer.write("\\x", HEX[byte=Int(b >> 4)], HEX[byte=Int(b & 0xF)])
+    writer.write('"')
+    if len(data) > limit:
+        writer.write("...")
+
+
+struct FuzzReport(Copyable, Writable):
+    """The result of a fuzzing run."""
+
+    var seed: UInt64
+    """The seed used; pass it back to repeat the run."""
     var runs: Int
+    """Inputs tried."""
     var ok: Int
+    """Inputs the target accepted."""
     var rejections: Int
-    var crashes: Int  # total crash hits (including duplicates)
-    var unique_crashes: Int  # unique crash inputs saved to disk
-    var corpus_grows: Int
+    """Inputs the target rejected with an ordinary error."""
+    var crash_hits: Int
+    """Inputs that crashed the target, repeats included."""
+    var corpus_size: Int
+    """Seeds held at the end."""
+    var crashes: List[Crash]
+    """Each distinct crash, in the order found."""
+    var seconds: Float64
+    """Wall time of the campaign, without minimization."""
+    var stopped_early: Bool
+    """Whether ``max_aborts`` ended the run."""
 
-    def __init__(out self):
+    @doc_hidden
+    def __init__(out self, seed: UInt64):
+        self.seed = seed
         self.runs = 0
         self.ok = 0
         self.rejections = 0
-        self.crashes = 0
-        self.unique_crashes = 0
-        self.corpus_grows = 0
+        self.crash_hits = 0
+        self.corpus_size = 0
+        self.crashes = List[Crash]()
+        self.seconds = 0
+        self.stopped_early = False
 
+    def write_to(self, mut writer: Some[Writer]):
+        """Write the final report.
 
-def fuzz(
-    target: FuzzTarget,
-    config: FuzzConfig = FuzzConfig(),
-    seeds: List[List[UInt8]] = List[List[UInt8]](),
-) raises:
-    """Run the fuzzing loop against ``target``.
-
-    The loop:
-    1. Picks a seed from the corpus.
-    2. Applies a random mutator from the default chain.
-    3. Truncates the result to ``config.max_input_len``.
-    4. Calls ``target(mutated)``.
-    5. Classifies the outcome (ok / valid rejection / crash).
-    6. Adds inputs that reach new heuristic states to the corpus.
-    7. Saves crashes to ``config.crash_dir``.
-
-    Args:
-        target: The fuzz target function.
-        config: Run configuration (optional; defaults are sensible).
-        seeds:  Additional initial seeds merged into the corpus.
-
-    Raises:
-        Error: If any crashes are detected (summary included in the message).
-    """
-    var rng = Xoshiro256(config.seed)
-    var stats = _Stats()
-
-    # ── Build corpus ──────────────────────────────────────────────────────────
-    var corpus = Corpus.default()
-    for i in range(len(seeds)):
-        corpus.add(seeds[i].copy())
-    if config.corpus_dir.byte_length() > 0:
-        try:
-            var loaded = Corpus.load(config.corpus_dir)
-            # Merge all loaded seeds in order (not random) so every seed is seen.
-            for i in range(loaded.size()):
-                corpus.add(loaded.get(i))
-        except e:
-            if config.verbose:
-                print("[mozz] warning: could not load corpus dir:", String(e))
-
-    var mutator = default_mutator()
-
-    # Seen error types / length buckets (for corpus heuristic)
-    var seen_error_hashes = List[UInt64]()
-    var seen_length_buckets = List[Int]()  # bucket = log2(len)
-
-    # Crash deduplication: only save a crash if its content hash is new
-    var seen_crash_hashes = List[UInt64]()
-
-    # ── Main loop ─────────────────────────────────────────────────────────────
-    var report_interval = max(1, config.max_runs // 20)
-
-    for run in range(config.max_runs):
-        # Refresh mutator corpus snapshot every 500 runs
-        if run % 500 == 0:
-            mutator.update_corpus(corpus._seeds)
-
-        var seed_bytes = corpus.pick(rng)
-        var mutated = mutator.mutate(Span[UInt8, _](seed_bytes), rng)
-
-        # Truncate to max_input_len
-        if len(mutated) > config.max_input_len:
-            var truncated = List[UInt8](capacity=config.max_input_len)
-            for i in range(config.max_input_len):
-                truncated.append(mutated[i])
-            mutated = truncated^
-
-        stats.runs += 1
-
-        try:
-            target(mutated)
-            stats.ok += 1
-            # Input was accepted — note length bucket for heuristic
-            _maybe_add_to_corpus(
-                corpus,
-                mutated,
-                "",
-                seen_length_buckets,
-                seen_error_hashes,
-                stats,
-            )
-        except e:
-            var msg = String(e)
-            if _is_crash(msg):
-                stats.crashes += 1
-                # Only save the crash if we haven't seen this exact input before
-                var ch = _fnv1a64(Span[UInt8, _](mutated))
-                var is_new_crash = True
-                for i in range(len(seen_crash_hashes)):
-                    if seen_crash_hashes[i] == ch:
-                        is_new_crash = False
-                        break
-                if is_new_crash:
-                    seen_crash_hashes.append(ch)
-                    stats.unique_crashes += 1
-                    _save_crash(
-                        mutated,
-                        config.crash_dir,
-                        stats.unique_crashes,
-                        config.verbose,
-                    )
-            else:
-                stats.rejections += 1
-                _maybe_add_to_corpus(
-                    corpus,
-                    mutated,
-                    msg,
-                    seen_length_buckets,
-                    seen_error_hashes,
-                    stats,
-                )
-
-        if config.verbose and run % report_interval == 0:
-            _print_progress(stats, corpus.size(), run, config.max_runs)
-
-    # ── Final report ──────────────────────────────────────────────────────────
-    var report = _build_final(
-        stats, corpus.size(), config.seed, config.crash_dir
-    )
-    if config.verbose:
-        print(report)
-    if config.report_file.byte_length() > 0:
-        try:
-            with open(config.report_file, "w") as f:
-                _ = f.write(report)
-        except e:
-            if config.verbose:
-                print("[mozz] warning: could not write report file:", String(e))
-
-    # Save corpus if persistent
-    if config.corpus_dir.byte_length() > 0:
-        try:
-            corpus.save(config.corpus_dir)
-        except e:
-            if config.verbose:
-                print("[mozz] warning: could not save corpus:", String(e))
-
-    if stats.crashes > 0:
-        raise Error(
-            "mozz: "
-            + String(stats.crashes)
-            + " crash(es) found -- inputs saved to "
-            + config.crash_dir
+        Args:
+            writer: Destination.
+        """
+        writer.write(
+            "\n[mozz] ── final report ──────────────────────────────",
+            "\n[mozz]   seed:           ",
+            self.seed,
+            "\n[mozz]   runs:           ",
+            self.runs,
+            "\n[mozz]   ok:             ",
+            self.ok,
+            "\n[mozz]   rejections:     ",
+            self.rejections,
+            "\n[mozz]   corpus:         ",
+            self.corpus_size,
+            " seeds",
+            "\n[mozz]   crashes (hits): ",
+            self.crash_hits,
+            "\n[mozz]   crashes (uniq): ",
+            len(self.crashes),
         )
+        if self.seconds > 0:
+            var rate = Int(Float64(self.runs) / self.seconds)
+            writer.write("\n[mozz]   inputs/second:  ", rate)
+        if self.stopped_early:
+            writer.write("\n[mozz]   stopped early:  max_aborts reached")
+        for i in range(len(self.crashes)):
+            writer.write("\n[mozz]\n[mozz] crash ", i + 1, ": ")
+            writer.write(self.crashes[i])
+        writer.write("\n[mozz] ─────────────────────────────────────────────")
 
 
-# ── Heuristic corpus growth ───────────────────────────────────────────────────
+# ── Campaign state ────────────────────────────────────────────────────────────
+
+
+struct _Campaign(Copyable):
+    """Everything one worker needs to continue from where it is."""
+
+    var rng: Xoshiro256
+    var corpus: Corpus
+    var known_errors: Set[UInt64]
+    var length_buckets: UInt64
+    var next_run: Int
+    var last_run: Int
+    var report: FuzzReport
+    var crash_keys: Dict[UInt64, Int]
+    var aborts: Int
+
+    def __init__(
+        out self, seed: UInt64, var corpus: Corpus, runs: Int, root_seed: UInt64
+    ):
+        self.rng = Xoshiro256(seed)
+        self.corpus = corpus^
+        self.known_errors = Set[UInt64]()
+        self.length_buckets = 0
+        self.next_run = 0
+        self.last_run = runs
+        self.report = FuzzReport(root_seed)
+        self.crash_keys = Dict[UInt64, Int]()
+        self.aborts = 0
+
+    def record_crash(
+        mut self,
+        kind: OutcomeKind,
+        message: String,
+        input: Span[UInt8, _],
+        config: FuzzConfig,
+    ):
+        """File a crash under its message, saving the first of each kind."""
+        var key = _message_key(message.as_bytes()) ^ UInt64(kind._value)
+        if key in self.crash_keys:
+            try:
+                self.report.crashes[self.crash_keys[key]].hits += 1
+            except:
+                pass
+            return
+        self.crash_keys[key] = len(self.report.crashes)
+        var crash = Crash(kind, message, List[UInt8](input))
+        if config.crash_dir:
+            crash.path = _save_crash(crash, config)
+        self.report.crashes.append(crash^)
+
+
+# ── Shared state layout ───────────────────────────────────────────────────────
+
+comptime _W_RUN = 0
+"""Index of the current run; the parent watches it for hangs."""
+comptime _W_PHASE = 1
+comptime _W_OK = 2
+comptime _W_REJECTED = 3
+comptime _W_HITS = 4
+comptime _W_INPUT_LEN = 5
+comptime _W_RNG = 6
+"""Four words of generator state, as of the current run's target call."""
+comptime _W_JOURNAL = 10
+"""Bytes of journal published so far."""
+comptime _HEADER_BYTES = 128
+
+comptime _PHASE_ENGINE: UInt64 = 0
+comptime _PHASE_TARGET: UInt64 = 1
+
+comptime _JOURNAL_BYTES = 1 << 24
+
+comptime _EVENT_SEED: UInt64 = 1
+comptime _EVENT_ERROR: UInt64 = 2
+comptime _EVENT_CRASH: UInt64 = 3
+
+comptime _EXIT_DONE = 0
+comptime _EXIT_JOURNAL_FULL = 3
+
+
+struct _Link(Movable):
+    """One worker's shared memory and the parent's place in its journal.
+
+    Layout: header words, the input under test, then a journal of discoveries.
+    A journal entry is three words (kind, length a, length b) and two byte
+    strings, padded to eight bytes.
+    """
+
+    var memory: SharedMemory
+    var journal_at: Int
+    var consumed: Int
+    var pid: Int
+    var watched_run: UInt64
+    var watched_since: Int
+    var finished: Bool
+
+    def __init__(out self, max_input_len: Int) raises:
+        self.journal_at = _HEADER_BYTES + _align(max_input_len)
+        # Room past the journal limit for the entries of one last run.
+        var slack = 4 * _align(max_input_len) + (1 << 18)
+        self.memory = SharedMemory(self.journal_at + _JOURNAL_BYTES + slack)
+        self.consumed = 0
+        self.pid = 0
+        self.watched_run = UInt64.max
+        self.watched_since = 0
+        self.finished = False
+
+    @always_inline
+    def publish_input(self, run: Int, input: List[UInt8], rng: Xoshiro256):
+        """Record the input about to run, so it survives the process."""
+        self.memory.write(_HEADER_BYTES, Span(input))
+        self.memory.store(_W_INPUT_LEN, UInt64(len(input)))
+        self.memory.store(_W_RNG, rng.s0)
+        self.memory.store(_W_RNG + 1, rng.s1)
+        self.memory.store(_W_RNG + 2, rng.s2)
+        self.memory.store(_W_RNG + 3, rng.s3)
+        self.memory.store(_W_RUN, UInt64(run))
+        self.memory.store(_W_PHASE, _PHASE_TARGET)
+
+    def append(self, kind: UInt64, a: Span[UInt8, _], b: Span[UInt8, _]):
+        """Add a journal entry and publish it."""
+        var used = Int(self.memory.load(_W_JOURNAL))
+        var at = self.journal_at + used
+        # Cap messages so that one run always fits in the slack.
+        var b_len = min(len(b), 1 << 16)
+        self.memory.store(at // 8, kind)
+        self.memory.store(at // 8 + 1, UInt64(len(a)))
+        self.memory.store(at // 8 + 2, UInt64(b_len))
+        self.memory.write(at + 24, a)
+        self.memory.write(at + 24 + _align(len(a)), b[:b_len])
+        used += 24 + _align(len(a)) + _align(b_len)
+        self.memory.store(_W_JOURNAL, UInt64(used))
+
+    def journal_full(self) -> Bool:
+        """Whether the child should stop so the parent can drain it."""
+        return Int(self.memory.load(_W_JOURNAL)) >= _JOURNAL_BYTES
 
 
 @always_inline
-def _length_bucket(n: Int) -> Int:
-    """Return the log2 bucket for length ``n`` (0 = empty, 1 = 1, 2 = 2–3, ...).
+def _align(n: Int) -> Int:
+    """Round up to a multiple of eight."""
+    return (n + 7) & ~7
+
+
+# ── The loop ──────────────────────────────────────────────────────────────────
+
+
+def _run_campaign[
+    shared: Bool
+](
+    target: Some[def(List[UInt8]) raises],
+    mut state: _Campaign,
+    config: FuzzConfig,
+    link: Optional[Pointer[_Link, MutUntrackedOrigin]],
+    clock: _Progress,
+) raises -> Bool:
+    """Run inputs until the campaign ends or the journal fills up.
+
+    Parameters:
+        shared: Whether this is a forked child reporting through ``link``.
+
+    Returns:
+        Whether every run is done.
+    """
+    var input = List[UInt8](capacity=1024)
+    var progress = clock.copy()
+    # Counters stay in registers and are published once per input.
+    var ok = state.report.ok
+    var rejected = state.report.rejections
+    var hits = state.report.crash_hits
+
+    for run in range(state.next_run, state.last_run):
+        var seed = state.corpus.view(state.corpus.pick_index(state.rng))
+        config.mutator.apply(seed, state.corpus, state.rng, input)
+        if len(input) > config.max_input_len:
+            input.shrink(config.max_input_len)
+
+        comptime if shared:
+            link.value()[].publish_input(run, input, state.rng)
+
+        var error = Optional[Error](None)
+        try:
+            target(input)
+        except e:
+            error = e^
+
+        comptime if shared:
+            link.value()[].memory.store(_W_PHASE, _PHASE_ENGINE)
+
+        if not error:
+            ok += 1
+            var bucket = _length_bucket(len(input))
+            if (state.length_buckets >> bucket) & 1 == 0:
+                state.length_buckets |= UInt64(1) << bucket
+                _ = state.corpus.insert(Span(input))
+                comptime if shared:
+                    link.value()[].append(
+                        _EVENT_SEED, Span(input), "".as_bytes()
+                    )
+        else:
+            var message = String(error.value())
+            var key = _message_key(message.as_bytes())
+            if key in state.known_errors:
+                rejected += 1
+            elif _is_crash(message):
+                hits += 1
+                comptime if shared:
+                    link.value()[].append(
+                        _EVENT_CRASH, Span(input), message.as_bytes()
+                    )
+                else:
+                    state.record_crash(.RAISED, message, Span(input), config)
+            else:
+                rejected += 1
+                state.known_errors.add(key)
+                _ = state.corpus.insert(Span(input))
+                comptime if shared:
+                    link.value()[].append(
+                        _EVENT_ERROR, Span(input), message.as_bytes()
+                    )
+
+        comptime if shared:
+            link.value()[].memory.store(_W_OK, UInt64(ok))
+            link.value()[].memory.store(_W_REJECTED, UInt64(rejected))
+            link.value()[].memory.store(_W_HITS, UInt64(hits))
+            if link.value()[].journal_full():
+                link.value()[].memory.store(_W_RUN, UInt64(run + 1))
+                return False
+        elif True:
+            if run & 0x3FF == 0 and progress.due():
+                progress.show(run, hits, state.corpus.size(), rejected)
+
+    state.report.ok = ok
+    state.report.rejections = rejected
+    state.report.crash_hits = hits
+    state.next_run = state.last_run
+    comptime if shared:
+        link.value()[].memory.store(_W_RUN, UInt64(state.last_run))
+    return True
+
+
+@always_inline
+def _length_bucket(n: Int) -> UInt64:
+    """Group lengths by power of two (0, 1, 2–3, 4–7, ...).
 
     Args:
         n: Input length.
 
     Returns:
-        Integer bucket index.
+        A bucket index below 64.
     """
-    if n == 0:
-        return 0
-    var b = 0
-    var v = n
-    while v > 1:
-        v >>= 1
-        b += 1
-    return b
+    return UInt64(0) if n == 0 else UInt64(64 - count_leading_zeros(UInt64(n)))
 
 
-def _maybe_add_to_corpus(
-    mut corpus: Corpus,
-    input: List[UInt8],
-    error_msg: String,
-    mut seen_buckets: List[Int],
-    mut seen_error_hashes: List[UInt64],
-    mut stats: _Stats,
-):
-    """Add ``input`` to corpus if it reaches a new heuristic state.
+def _message_key(text: Span[UInt8, _]) -> UInt64:
+    """Hash an error message with every number replaced by ``#``.
 
-    Heuristics:
-    - New length bucket (log2 of input size) not seen before.
-    - New error message hash not seen before.
+    "bad byte at 12" and "bad byte at 90" describe the same behavior, and
+    treating them as different would flood the corpus.
 
     Args:
-        corpus:            Corpus to potentially grow.
-        input:             The candidate input.
-        error_msg:         Error message (empty if target returned ok).
-        seen_buckets:      Accumulator of seen length buckets.
-        seen_error_hashes: Accumulator of seen error message hashes.
-        stats:             Statistics struct (updated in-place).
+        text: Message bytes.
+
+    Returns:
+        A 64-bit key.
     """
-    var bucket = _length_bucket(len(input))
-    var is_new_bucket = True
-    for i in range(len(seen_buckets)):
-        if seen_buckets[i] == bucket:
-            is_new_bucket = False
-            break
-
-    var is_new_error = False
-    if error_msg.byte_length() > 0:
-        var eh = _fnv1a64(error_msg.as_bytes())
-        is_new_error = True
-        for i in range(len(seen_error_hashes)):
-            if seen_error_hashes[i] == eh:
-                is_new_error = False
-                break
-        if is_new_error:
-            seen_error_hashes.append(eh)
-
-    if is_new_bucket:
-        seen_buckets.append(bucket)
-        corpus.add(input)
-        stats.corpus_grows += 1
-    elif is_new_error:
-        corpus.add(input)
-        stats.corpus_grows += 1
-
-
-# ── Crash detection ───────────────────────────────────────────────────────────
+    var h: UInt64 = 0xCBF29CE484222325
+    var in_number = False
+    for b in text:
+        var is_digit = b >= 0x30 and b <= 0x39
+        if is_digit and in_number:
+            continue
+        in_number = is_digit
+        h ^= UInt64(0x23 if is_digit else b)
+        h *= 0x100000001B3
+    return h
 
 
 def _is_crash(msg: String) -> Bool:
-    """Return ``True`` if ``msg`` looks like a panic/assertion, not a parser
-    rejection.
+    """Return ``True`` if a raised error reads like a failed assertion.
 
     Args:
         msg: Error message to classify.
@@ -345,123 +590,544 @@ def _is_crash(msg: String) -> Bool:
         ``True`` if the message contains a crash marker substring.
     """
     var lower = msg.lower()
-    if "assertion failed" in lower:
-        return True
-    if "index out of bounds" in lower:
-        return True
-    if "null pointer" in lower:
-        return True
-    if "use after free" in lower:
-        return True
-    if "stack overflow" in lower:
-        return True
-    if "panic" in lower:
-        return True
-    if "aborted" in lower:
-        return True
+    for marker in [
+        "assertion failed",
+        "assertionerror",
+        "index out of bounds",
+        "null pointer",
+        "use after free",
+        "stack overflow",
+        "panic",
+        "aborted",
+    ]:
+        if marker in lower:
+            return True
     return False
 
 
-def _save_crash(
-    data: List[UInt8],
-    crash_dir: String,
-    crash_num: Int,
-    verbose: Bool,
-):
-    """Save a crashing input to ``crash_dir``.
+# ── Supervising children ──────────────────────────────────────────────────────
 
-    Args:
-        data:      Crashing bytes.
-        crash_dir: Directory to save into (created if absent).
-        crash_num: Crash sequence number (used for filename).
-        verbose:   Print a message if ``True``.
-    """
+
+@fieldwise_init
+struct _Progress(Copyable):
+    """Prints a status line about once a second."""
+
+    var enabled: Bool
+    var total: Int
+    var last: Int
+
+    def due(mut self) -> Bool:
+        """Whether it is time for another line."""
+        if not self.enabled:
+            return False
+        var now = Int(perf_counter_ns())
+        if now - self.last < 1_000_000_000:
+            return False
+        self.last = now
+        return True
+
+    def show(self, runs: Int, hits: Int, corpus: Int, rejects: Int):
+        """Print one status line."""
+        print(
+            t"[mozz] crashes: {hits} | runs: {runs} | corpus: {corpus} |"
+            t" rejects: {rejects} | {runs * 100 // max(1, self.total)}%"
+        )
+
+
+def _launch(
+    target: Some[def(List[UInt8]) raises],
+    mut state: _Campaign,
+    config: FuzzConfig,
+    mut link: _Link,
+    progress: _Progress,
+) raises:
+    """Fork a child that continues ``state``."""
+    link.memory.store(_W_JOURNAL, 0)
+    link.memory.store(_W_PHASE, _PHASE_ENGINE)
+    link.memory.store(_W_RUN, UInt64(state.next_run))
+    link.memory.store(_W_OK, UInt64(state.report.ok))
+    link.memory.store(_W_REJECTED, UInt64(state.report.rejections))
+    link.memory.store(_W_HITS, UInt64(state.report.crash_hits))
+    link.consumed = 0
+    link.watched_run = UInt64.max
+    var pid = _fork()
+    if pid != 0:
+        link.pid = pid
+        return
+    _silence_output()
+    var code = _EXIT_DONE
     try:
-        _mkdir(crash_dir)
-        var path = crash_dir + "/crash_" + _zero_pad(crash_num, 4) + ".bin"
-        _write_file(path, data)
-        if verbose:
-            print("[mozz] CRASH saved:", path, "(", len(data), "bytes)")
-    except e:
-        if verbose:
-            print("[mozz] warning: could not save crash:", String(e))
+        var here = Pointer(to=link).unsafe_origin_cast[MutUntrackedOrigin]()
+        if not _run_campaign[shared=True](
+            target, state, config, Optional(here), progress
+        ):
+            code = _EXIT_JOURNAL_FULL
+    except:
+        code = 1
+    _exit_child(code)
 
 
-# ── Progress reporting ────────────────────────────────────────────────────────
+def _drain_journal(
+    mut link: _Link, mut state: _Campaign, config: FuzzConfig
+) raises:
+    """Apply everything the child has published since the last call."""
+    var available = Int(link.memory.load(_W_JOURNAL))
+    while link.consumed < available:
+        var at = link.journal_at + link.consumed
+        var kind = link.memory.load(at // 8)
+        var a_len = Int(link.memory.load(at // 8 + 1))
+        var b_len = Int(link.memory.load(at // 8 + 2))
+        var input = link.memory.read(at + 24, a_len)
+        var text = link.memory.read(at + 24 + _align(a_len), b_len)
+        link.consumed += 24 + _align(a_len) + _align(b_len)
+        if kind == _EVENT_CRASH:
+            var message = String(from_utf8_lossy=text)
+            state.record_crash(.RAISED, message, Span(input), config)
+            continue
+        _ = state.corpus.insert(Span(input))
+        if kind == _EVENT_SEED:
+            state.length_buckets |= UInt64(1) << _length_bucket(len(input))
+        else:
+            state.known_errors.add(_message_key(Span(text)))
 
 
-def _print_progress(stats: _Stats, corpus_size: Int, run: Int, max_runs: Int):
-    """Print a one-line progress update.
+def _collect(
+    target: Some[def(List[UInt8]) raises],
+    mut link: _Link,
+    mut state: _Campaign,
+    config: FuzzConfig,
+    signal: Int,
+    code: Int,
+    hung: Bool,
+) raises:
+    """Bring ``state`` up to date after a child ended, recording its crash."""
+    _drain_journal(link, state, config)
+    state.report.ok = Int(link.memory.load(_W_OK))
+    state.report.rejections = Int(link.memory.load(_W_REJECTED))
+    state.report.crash_hits = Int(link.memory.load(_W_HITS))
+    state.next_run = Int(link.memory.load(_W_RUN))
 
-    Args:
-        stats:       Current statistics.
-        corpus_size: Current corpus size.
-        run:         Current run index.
-        max_runs:    Total configured runs.
-    """
-    var pct = (run * 100) // max_runs if max_runs > 0 else 0
-    print(
-        "[mozz]"
-        + " crashes: "
-        + String(stats.crashes)
-        + " | runs: "
-        + String(stats.runs)
-        + " | corpus: "
-        + String(corpus_size)
-        + " | rejects: "
-        + String(stats.rejections)
-        + " | "
-        + String(pct)
-        + "%"
+    var in_target = link.memory.load(_W_PHASE) == _PHASE_TARGET
+    if signal == 0 and not in_target:
+        if code == _EXIT_DONE or code == _EXIT_JOURNAL_FULL:
+            if code == _EXIT_JOURNAL_FULL:
+                _restore_rng(link, state)
+            return
+        raise Error("mozz: a fuzzing process failed with exit code ", code)
+    if not in_target:
+        raise Error("mozz: a fuzzing process was killed by signal ", signal)
+
+    # The target ended the process. Its input and the generator state were
+    # published just before the call.
+    var length = Int(link.memory.load(_W_INPUT_LEN))
+    var input = link.memory.read(_HEADER_BYTES, length)
+    _restore_rng(link, state)
+    state.next_run += 1
+    state.report.crash_hits += 1
+    state.aborts += 1
+
+    if hung:
+        var message = String("no result after ", config.timeout_ms, " ms")
+        state.record_crash(.TIMED_OUT, message, Span(input), config)
+        return
+    # Run it once more with its output captured, to learn the message.
+    var outcome = _run_one(target, input, config.timeout_ms)
+    if outcome.kind == OutcomeKind.ABORTED:
+        state.record_crash(.ABORTED, outcome.message, Span(input), config)
+        return
+    var before = len(state.report.crashes)
+    var message = String(
+        "ended the process with ",
+        String("exit code ", code) if signal
+        == 0 else String("signal ", signal),
+    )
+    state.record_crash(.ABORTED, message, Span(input), config)
+    if len(state.report.crashes) > before:
+        state.report.crashes[before].reproducible = False
+
+
+def _restore_rng(link: _Link, mut state: _Campaign):
+    """Continue the generator from where the child left it."""
+    state.rng.s0 = link.memory.load(_W_RNG)
+    state.rng.s1 = link.memory.load(_W_RNG + 1)
+    state.rng.s2 = link.memory.load(_W_RNG + 2)
+    state.rng.s3 = link.memory.load(_W_RNG + 3)
+
+
+def _run_one(
+    target: Some[def(List[UInt8]) raises], input: List[UInt8], timeout_ms: Int
+) raises -> type_of(run_isolated(_nothing)):
+    """Run a single input in its own child."""
+
+    def body() raises {imm target, imm input}:
+        target(input)
+
+    return run_isolated(body, timeout_ms=timeout_ms)
+
+
+def _nothing() raises:
+    """Do nothing; names ``run_isolated``'s return type."""
+    pass
+
+
+def _supervise(
+    target: Some[def(List[UInt8]) raises],
+    mut states: List[_Campaign],
+    config: FuzzConfig,
+    var progress: _Progress,
+) raises:
+    """Drive every worker to the end of its campaign."""
+    var links = List[_Link]()
+    for i in range(len(states)):
+        links.append(_Link(config.max_input_len))
+        _launch(target, states[i], config, links[i], progress)
+
+    var active = len(states)
+    var nap = 0.00005
+    while active > 0:
+        var changed = False
+        for i in range(len(states)):
+            ref link = links[i]
+            ref state = states[i]
+            if link.finished:
+                continue
+            var status = _poll_child(link.pid)
+            var hung = False
+            if not status.done and config.timeout_ms > 0:
+                hung = _is_hung(link, config.timeout_ms)
+                if hung:
+                    status = _kill_child(link.pid)
+                    # It may have finished between the check and the signal.
+                    hung = status.signal() == 9
+            if not status.done:
+                _drain_journal(link, state, config)
+                continue
+            changed = True
+            _collect(
+                target,
+                link,
+                state,
+                config,
+                status.signal(),
+                status.code(),
+                hung,
+            )
+            if state.next_run >= state.last_run:
+                link.finished = True
+            elif state.aborts >= config.max_aborts:
+                state.report.stopped_early = True
+                state.last_run = state.next_run
+                link.finished = True
+            else:
+                _launch(target, state, config, link, progress)
+            active -= Int(link.finished)
+        if progress.due():
+            var totals = Array[Int, 4](fill=0)
+            for i in range(len(states)):
+                totals[0] += Int(links[i].memory.load(_W_RUN))
+                totals[1] += Int(links[i].memory.load(_W_HITS))
+                totals[2] += states[i].corpus.size()
+                totals[3] += Int(links[i].memory.load(_W_REJECTED))
+            progress.show(totals[0], totals[1], totals[2], totals[3])
+        # Back off while nothing happens, so short runs end promptly and long
+        # ones leave the core to the children.
+        nap = 0.00005 if changed else min(nap * 1.5, 0.002)
+        if active > 0:
+            sleep(nap)
+
+
+def _is_hung(mut link: _Link, timeout_ms: Int) -> Bool:
+    """Whether one input has been running for ``timeout_ms``."""
+    var now = Int(perf_counter_ns())
+    var run = link.memory.load(_W_RUN)
+    if run != link.watched_run:
+        link.watched_run = run
+        link.watched_since = now
+        return False
+    return (
+        now - link.watched_since >= timeout_ms * 1_000_000
+        and link.memory.load(_W_PHASE) == _PHASE_TARGET
     )
 
 
-def _build_final(
-    stats: _Stats, corpus_size: Int, seed: UInt64, crash_dir: String
-) -> String:
-    """Build the final run summary as a string.
+# ── Crash files and minimization ──────────────────────────────────────────────
+
+
+def _save_crash(crash: Crash, config: FuzzConfig) -> String:
+    """Write a crash as found, under the next free number.
 
     Args:
-        stats:       Final statistics.
-        corpus_size: Final corpus size.
-        seed:        PRNG seed used.
-        crash_dir:   Directory where crash inputs were saved.
+        crash:  Crash to save.
+        config: Run configuration.
 
     Returns:
-        Multi-line summary string printed to stdout and/or written to
-        ``report_file``.
+        The path written, or an empty string if that failed.
     """
-    var crash_note = ""
-    if stats.unique_crashes > 0:
-        crash_note = (
-            "\n[mozz]   crash inputs: "
-            + crash_dir
-            + "/crash_*.bin"
-            + "\n[mozz]   replay:       mojo replay.mojo <crash_file>"
+    var prefix = "hang_" if crash.kind == OutcomeKind.TIMED_OUT else "crash_"
+    try:
+        _mkdir(config.crash_dir)
+        var number = 1
+        var path: String
+        while True:
+            path = (
+                config.crash_dir + "/" + prefix + _zero_pad(number, 4) + ".bin"
+            )
+            if not exists(path):
+                break
+            number += 1
+        _write_file(path, crash.input)
+        return path^
+    except e:
+        if config.verbose:
+            print("[mozz] warning: could not save crash:", String(e))
+        return ""
+
+
+def _update_saved(mut crash: Crash, dir: String) raises:
+    """Replace a saved input by its minimized form.
+
+    If an earlier run already saved the same bytes, keep that file instead, so
+    repeated runs do not pile up copies.
+    """
+    var hash = _hash_bytes(Span(crash.input))
+    for path in _list_bin_files(dir):
+        if path != crash.path and _hash_bytes(Span(_read_file(path))) == hash:
+            remove(crash.path)
+            crash.path = path
+            return
+    _write_file(crash.path, crash.input)
+
+
+def _minimize_crash(
+    target: Some[def(List[UInt8]) raises], mut crash: Crash, config: FuzzConfig
+) raises:
+    """Shrink ``crash.input`` while it keeps failing the same way."""
+    if not crash.reproducible or len(crash.input) == 0:
+        return
+    var kind = crash.kind
+    var key = _message_key(crash.message.as_bytes())
+
+    def raises_same(data: List[UInt8]) raises {imm target, var key} -> Bool:
+        try:
+            target(data)
+            return False
+        except e:
+            return _message_key(String(e).as_bytes()) == key
+
+    if not config.isolate:
+        crash.input = ddmin(crash.input, raises_same, max_checks=20_000)
+        return
+
+    if kind == OutcomeKind.RAISED:
+        # One child does the whole search and publishes each improvement, so a
+        # candidate that aborts costs only the rest of the search.
+        var capacity = len(crash.input)
+        var best = SharedMemory(16 + _align(capacity))
+        best.write(16, Span(crash.input))
+        best.store(0, UInt64(capacity))
+
+        def search() raises {imm raises_same, imm best, imm crash}:
+            def check(
+                data: List[UInt8],
+            ) raises {imm raises_same, imm best} -> Bool:
+                if not raises_same(data):
+                    return False
+                best.write(16, Span(data))
+                best.store(0, UInt64(len(data)))
+                return True
+
+            _ = ddmin(crash.input, check, max_checks=20_000)
+
+        _ = run_isolated(search, timeout_ms=10_000)
+        crash.input = best.read(16, Int(best.load(0)))
+        return
+
+    # An abort ends each child, so every check costs a fork.
+    def ends_same(
+        data: List[UInt8],
+    ) raises {imm target, var key, var kind, imm config} -> Bool:
+        var outcome = _run_one(target, data, config.timeout_ms)
+        if outcome.kind != kind:
+            return False
+        return (
+            kind == OutcomeKind.TIMED_OUT
+            or _message_key(outcome.message.as_bytes()) == key
         )
-    return (
-        "\n[mozz] ── final report ──────────────────────────────\n"
-        + "[mozz]   seed:           "
-        + String(seed)
-        + "\n"
-        + "[mozz]   runs:           "
-        + String(stats.runs)
-        + "\n"
-        + "[mozz]   ok:             "
-        + String(stats.ok)
-        + "\n"
-        + "[mozz]   rejections:     "
-        + String(stats.rejections)
-        + "\n"
-        + "[mozz]   corpus:         "
-        + String(corpus_size)
-        + " seeds\n"
-        + "[mozz]   crashes (hits): "
-        + String(stats.crashes)
-        + "\n"
-        + "[mozz]   crashes (uniq): "
-        + String(stats.unique_crashes)
-        + crash_note
-        + "\n"
-        + "[mozz] ─────────────────────────────────────────────"
+
+    # A hang costs its full timeout each time it is confirmed.
+    var checks = 256 if kind == OutcomeKind.ABORTED else 48
+    crash.input = ddmin(crash.input, ends_same, max_checks=checks)
+
+
+# ── Entry points ──────────────────────────────────────────────────────────────
+
+
+def run_fuzz(
+    target: Some[def(List[UInt8]) raises],
+    config: FuzzConfig = FuzzConfig(),
+    seeds: List[List[UInt8]] = List[List[UInt8]](),
+) raises -> FuzzReport:
+    """Fuzz ``target`` and return what happened, without raising on crashes.
+
+    Args:
+        target: Function or closure to fuzz.
+        config: Run configuration.
+        seeds:  Extra starting inputs.
+
+    Returns:
+        Counts and every distinct crash.
+
+    Raises:
+        Error: If the configuration is invalid or a process cannot be created.
+    """
+    if config.workers < 1:
+        raise Error("mozz: workers must be at least 1")
+    if not config.isolate and (config.workers > 1 or config.timeout_ms > 0):
+        raise Error("mozz: workers and timeout_ms need isolate=True")
+    if config.max_input_len < 0:
+        raise Error("mozz: max_input_len must not be negative")
+
+    var corpus = Corpus.default()
+    for seed in seeds:
+        _ = corpus.insert(Span(seed))
+    if config.corpus_dir:
+        try:
+            var loaded = Corpus.load(config.corpus_dir)
+            for i in range(loaded.size()):
+                _ = corpus.insert(loaded.view(i))
+        except e:
+            if config.verbose:
+                print("[mozz] warning: could not load corpus dir:", String(e))
+
+    var root = resolve_seed(config.seed)
+    var workers = min(config.workers, max(1, config.max_runs))
+    var states = List[_Campaign]()
+    for i in range(workers):
+        var share = config.max_runs // workers
+        share += 1 if i < config.max_runs % workers else 0
+        var seed = root
+        if i > 0:
+            seed = resolve_seed(_mix64[1](root + UInt64(i) * _GAMMA))
+        states.append(_Campaign(seed, corpus.copy(), share, root))
+
+    var start = perf_counter_ns()
+    var progress = _Progress(config.verbose, config.max_runs, Int(start))
+    if config.isolate:
+        _supervise(target, states, config, progress^)
+    else:
+        _ = _run_campaign[shared=False](
+            target, states[0], config, None, progress
+        )
+
+    var merged = FuzzReport(root)
+    merged.seconds = Float64(perf_counter_ns() - start) / 1e9
+    var known = Dict[UInt64, Int]()
+    for ref state in states:
+        merged.runs += state.next_run
+        merged.ok += state.report.ok
+        merged.rejections += state.report.rejections
+        merged.crash_hits += state.report.crash_hits
+        merged.stopped_early |= state.report.stopped_early
+        for i in range(state.corpus.size()):
+            _ = corpus.insert(state.corpus.view(i))
+        for ref crash in state.report.crashes:
+            var key = _message_key(crash.message.as_bytes())
+            key ^= UInt64(crash.kind._value)
+            if key in known:
+                merged.crashes[known[key]].hits += crash.hits
+                if crash.path:
+                    remove(crash.path)
+                continue
+            known[key] = len(merged.crashes)
+            merged.crashes.append(crash.copy())
+    merged.corpus_size = corpus.size()
+
+    for ref crash in merged.crashes:
+        if config.minimize:
+            _minimize_crash(target, crash, config)
+        if crash.path:
+            _update_saved(crash, config.crash_dir)
+
+    if config.verbose:
+        print(merged)
+    if config.report_file:
+        with open(config.report_file, "w") as f:
+            f.write(merged, "\n")
+    if config.corpus_dir:
+        corpus.save(config.corpus_dir)
+    return merged^
+
+
+def fuzz(
+    target: Some[def(List[UInt8]) raises],
+    config: FuzzConfig = FuzzConfig(),
+    seeds: List[List[UInt8]] = List[List[UInt8]](),
+) raises:
+    """Fuzz ``target`` and raise if it crashed.
+
+    Each step picks a seed, mutates it and runs the target. An input joins the
+    corpus when it produces an error message not seen before (numbers aside)
+    or is accepted at a new length. Crashes are grouped by message, minimized
+    and saved to ``config.crash_dir``.
+
+    Args:
+        target: Function or closure to fuzz. It should raise on bad input;
+            aborts, hangs and assertion errors count as crashes.
+        config: Run configuration (optional; defaults are sensible).
+        seeds:  Extra starting inputs. Valid examples of the format help most.
+
+    Raises:
+        Error: If any crashes are found, with the first one described.
+    """
+    var report = run_fuzz(target, config, seeds)
+    if len(report.crashes) == 0:
+        return
+    var text = String(
+        "mozz: ",
+        len(report.crashes),
+        " distinct crash(es) found in ",
+        report.runs,
+        " runs with seed ",
+        report.seed,
     )
+    if config.crash_dir:
+        text += String(" -- inputs saved to ", config.crash_dir)
+    raise Error(text, "\n[mozz] ", report.crashes[0])
+
+
+def replay(
+    target: Some[def(List[UInt8]) raises], path: String, timeout_ms: Int = 0
+) raises:
+    """Run ``target`` on saved inputs and raise if any still crashes.
+
+    Point it at one file to reproduce a crash, or at a directory to run it as
+    a regression suite. Each input runs in its own child process.
+
+    Args:
+        target:     Function or closure the inputs were found with.
+        path:       A ``.bin`` file, or a directory of them.
+        timeout_ms: Treat an input that runs longer than this as a hang.
+
+    Raises:
+        Error: If ``path`` does not exist, or listing every input that still
+            crashes.
+    """
+    var files: List[String]
+    if isdir(path):
+        files = _list_bin_files(path)
+    elif exists(path):
+        files = [path]
+    else:
+        raise Error("mozz: no such file or directory: ", path)
+    var failures = String()
+    for file in files:
+        var outcome = _run_one(target, _read_file(file), timeout_ms)
+        if outcome.kind == OutcomeKind.RETURNED:
+            continue
+        if outcome.kind == OutcomeKind.RAISED and not _is_crash(
+            outcome.message
+        ):
+            continue
+        failures += String("\n  ", file, ": ", outcome)
+    if failures:
+        raise Error("mozz: saved inputs still crash:", failures)
