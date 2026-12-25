@@ -1,0 +1,12 @@
+{"direction":"RIGHT","nodeSpacing":46,"layerSpacing":50,
+"groups":[{"id":"child","label":"Child process"},{"id":"parent","label":"Your process"}],
+"nodes":[
+{"id":"seeds","label":"Seeds","kind":"client"},
+{"id":"corpus","label":"Corpus","kind":"database","group":"child"},
+{"id":"mutate","label":"Mutate","kind":"service","group":"child"},
+{"id":"target","label":"Run target","kind":"service","group":"child"},
+{"id":"new","label":"Something new?","kind":"decision","group":"child"},
+{"id":"watch","label":"Watch for aborts\nand hangs","kind":"default","group":"parent"},
+{"id":"min","label":"Minimize","kind":"service","group":"parent"},
+{"id":"save","label":"crash_0001.bin","kind":"terminal","group":"parent"}],
+"edges":[{"from":"seeds","to":"corpus"},{"from":"corpus","to":"mutate"},{"from":"mutate","to":"target"},{"from":"target","to":"new"},{"from":"new","to":"corpus","label":"yes: keep it","kind":"success"},{"from":"target","to":"watch","label":"dies or hangs","kind":"failure"},{"from":"watch","to":"min"},{"from":"min","to":"save"}]}

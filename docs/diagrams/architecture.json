@@ -1,0 +1,15 @@
+{"direction":"RIGHT","nodeSpacing":36,"layerSpacing":60,
+"groups":[{"id":"api","label":"What you call"},{"id":"engine","label":"Engine"},{"id":"out","label":"What you get"}],
+"nodes":[
+{"id":"forall","label":"forall\nvalues","kind":"client","group":"api"},
+{"id":"sm","label":"run_state_machine\nsequences of calls","kind":"client","group":"api"},
+{"id":"fuzz","label":"fuzz\nbytes","kind":"client","group":"api"},
+{"id":"gpu","label":"mozz.gpu\nopt-in","kind":"external","group":"api"},
+{"id":"strategy","label":"Strategies\nbuild values","kind":"service","group":"engine"},
+{"id":"source","label":"Source\nrecords every choice","kind":"database","group":"engine"},
+{"id":"shrink","label":"Shrinker\nedits the recording","kind":"service","group":"engine"},
+{"id":"mutate","label":"Mutators, corpus\nchange inputs","kind":"service","group":"engine"},
+{"id":"iso","label":"Isolation\nchild process","kind":"service","group":"engine"},
+{"id":"value","label":"Simplest failing value\nand a replay line","kind":"terminal","group":"out"},
+{"id":"file","label":"Minimized crash files\nand a report","kind":"terminal","group":"out"}],
+"edges":[{"from":"forall","to":"strategy"},{"from":"sm","to":"source"},{"from":"gpu","to":"shrink"},{"from":"strategy","to":"source"},{"from":"source","to":"shrink","label":"on failure"},{"from":"fuzz","to":"mutate"},{"from":"mutate","to":"iso"},{"from":"shrink","to":"value","kind":"success"},{"from":"iso","to":"file","kind":"success"}]}

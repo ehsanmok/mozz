@@ -1,0 +1,9 @@
+{"direction":"RIGHT","nodeSpacing":50,"layerSpacing":50,
+"nodes":[
+{"id":"rng","label":"Random numbers","kind":"external"},
+{"id":"tape","label":"Tape\n1 · 0 · 1 · 32 · 0","kind":"database"},
+{"id":"gen","label":"Your generator\nmap, filter, any code","kind":"service"},
+{"id":"value","label":"Value\n[0, 100]","kind":"default"},
+{"id":"prop","label":"Still fails?","kind":"decision"},
+{"id":"done","label":"Simplest value\nand its tape","kind":"terminal"}],
+"edges":[{"from":"rng","to":"tape","label":"failing trial"},{"from":"tape","to":"gen","label":"replay"},{"from":"gen","to":"value"},{"from":"value","to":"prop"},{"from":"prop","to":"tape","label":"yes: edit again","kind":"warning"},{"from":"prop","to":"done","label":"no edit helps","kind":"success"}]}

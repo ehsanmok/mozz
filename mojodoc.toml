@@ -1,0 +1,52 @@
+[site]
+title = "mozz — Property Testing and Fuzzing for Mojo"
+description = "Finds inputs that break your code and hands back the smallest one: property-based testing, fuzzing, stateful tests and an opt-in GPU engine for Mojo."
+repository = "https://github.com/ehsanmok/mozz"
+
+[theme]
+accent = "#d97706"
+mode = "auto"
+logo = "docs/logo.png"
+favicon = "docs/favicon.png"
+custom_css = "docs/brand.css"
+footer = "mozz v0.3.0 · MIT"
+
+[nav]
+order = [
+  "property",
+  "strategy",
+  "derive",
+  "stateful",
+  "runner",
+  "source",
+  "simplify",
+  "isolate",
+  "minimize",
+  "mutator",
+  "corpus",
+  "gpu",
+]
+links = [
+  "Quickstart|/docs/quickstart/index.html",
+  "Tutorial|/docs/tutorial/01-first-property/index.html",
+  "Guides|/docs/guides/choosing-an-api/index.html",
+  "GPU|/docs/guides/gpu/index.html",
+  "Performance|/docs/performance/index.html",
+]
+
+[pages]
+dir = "docs"
+title = "Docs"
+sections = ["Start Here", "Tutorial", "Guides", "Reference"]
+
+[llms]
+enabled = true
+summary = "Property-based testing and fuzzing for Mojo: composable strategies, generators derived from structs, automatic shrinking with replay, stateful testing, crash and hang isolation, and an opt-in GPU engine."
+notes = """
+Key rules: (1) `forall[T](prop)` derives a generator from the fields of `T`; `forall(strategy, prop)` takes a strategy such as `integers(0, 9)` or `lists(...)`. Neither needs shrinking code.
+(2) In `forall`, returning `False` or raising is a failure. In `fuzz`, raising is a normal rejection; aborts, hangs and assertion-like messages are failures.
+(3) Strategies are moved, not copied: build one again to use it twice.
+(4) `fuzz` runs the target in a forked child by default, so its prints are hidden; pass `isolate=False` to see them.
+(5) Types whose fields depend on each other implement `Arbitrary`.
+(6) `mozz.gpu` needs `max-core ==26.8`, takes the property as a parameter (`forall[prop]()`), and its fuzz targets return a negative number for a failure.
+"""

@@ -1,0 +1,14 @@
+{"direction":"DOWN","nodeSpacing":50,"layerSpacing":70,
+"nodes":[
+{"id":"q1","label":"What goes in?","kind":"decision"},
+{"id":"bytes","label":"Raw bytes","kind":"default"},
+{"id":"vals","label":"Values","kind":"default"},
+{"id":"ops","label":"A sequence of calls","kind":"default"},
+{"id":"kern","label":"A GPU kernel's arguments","kind":"default"},
+{"id":"fuzz","label":"fuzz","kind":"service"},
+{"id":"q2","label":"Do fields need rules?","kind":"decision"},
+{"id":"t","label":"forall[T]","kind":"service"},
+{"id":"s","label":"forall(strategy)\nor Arbitrary","kind":"service"},
+{"id":"sm","label":"run_state_machine","kind":"service"},
+{"id":"g","label":"mozz.gpu","kind":"external"}],
+"edges":[{"from":"q1","to":"bytes"},{"from":"q1","to":"vals"},{"from":"q1","to":"ops"},{"from":"q1","to":"kern"},{"from":"bytes","to":"fuzz"},{"from":"vals","to":"q2"},{"from":"q2","to":"t","label":"no"},{"from":"q2","to":"s","label":"yes"},{"from":"ops","to":"sm"},{"from":"kern","to":"g"}]}

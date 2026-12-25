@@ -21,6 +21,7 @@ from std.os.path import exists, isdir
 from .rng import Xoshiro256
 
 comptime MAX_CORPUS_SIZE: Int = 10_000
+"""Seeds a corpus holds before it drops the oldest."""
 
 
 def _fnv1a64(data: Span[UInt8, _]) -> UInt64:

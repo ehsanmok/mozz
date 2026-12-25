@@ -99,5 +99,10 @@ bench-engine = "mkdir -p target && mojo build -I . benchmark/bench_engine.mojo -
 docs       = "mojodoc serve ./mozz --open"
 docs-build = "mojodoc build ./mozz --out-dir target/doc --base-url /mozz/"
 install-pre-commit = "pre-commit install"
+# Every signature, generics included, and a docstring on every public name.
+typecheck    = "mkdir -p target && mojo doc --Werror --diagnose-missing-doc-strings -o target/api.json mozz"
+# Compiles every `mojo` block in the docs and compares the outputs they show.
+doc-check    = "python3 tools/check_docs.py docs README.md"
+doc-update   = "python3 tools/check_docs.py --update docs README.md"
 format       = { cmd = "mojo format mozz tests examples benchmark", depends-on = ["install-pre-commit"] }
 format-check = "mojo format --quiet mozz tests examples benchmark && git diff --exit-code mozz tests examples benchmark"

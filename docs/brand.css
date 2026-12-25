@@ -1,0 +1,125 @@
+/* mozz documentation styling for mojodoc. Colors come from the logo. */
+
+:root {
+  --content-max-width: 940px;
+  --sidebar-width: 280px;
+  --mozz-amber: #f59e0b;
+}
+
+:root, [data-theme="dark"] {
+  --bg-void: #0f0a06;
+  --bg-deep: #16100a;
+  --bg-surface: #1e160e;
+  --bg-raised: #281d12;
+  --bg-elevated: #35271a;
+  --code-bg: #140e08;
+  --code-text: #ece5dc;
+  --border-subtle: rgba(251, 191, 36, 0.12);
+  --border-default: rgba(251, 191, 36, 0.22);
+}
+
+[data-theme="light"] {
+  --bg-void: #fffdf9;
+  --bg-deep: #fbf6ec;
+  --bg-surface: #ffffff;
+  --bg-raised: #fdf9f1;
+  --bg-elevated: #f3e9d7;
+  --code-bg: #faf6ee;
+  --code-text: #2a2118;
+  --border-subtle: rgba(120, 72, 10, 0.12);
+  --border-default: rgba(120, 72, 10, 0.2);
+}
+
+/* The logo is a tall picture. Show the middle of it in the header. */
+.logo-img {
+  height: 38px;
+  width: 38px;
+  object-fit: cover;
+  object-position: 50% 45%;
+  border-radius: 8px;
+}
+
+.header-left {
+  flex-shrink: 0;
+}
+
+.header-nav {
+  gap: 0.25rem;
+}
+
+.header-nav-link {
+  white-space: nowrap;
+  padding: 0.25rem 0.6rem;
+}
+
+.header-center {
+  position: static;
+  transform: none;
+  margin-left: auto;
+  margin-right: 1rem;
+  flex-shrink: 1;
+}
+
+.prose p,
+.prose ul,
+.prose ol {
+  max-width: 80ch;
+}
+
+.prose table {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.prose thead {
+  background: var(--bg-raised);
+}
+
+.prose tr:last-child td {
+  border-bottom: 0;
+}
+
+.prose code:not(pre code) {
+  padding: 0.14em 0.4em;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  font-size: 0.88em;
+}
+
+.prose .code-block {
+  background: var(--code-bg);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
+}
+
+.prose .code-block pre {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+.prose pre:not(.code-block pre) {
+  background: var(--code-bg);
+  color: var(--code-text);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
+}
+
+.prose blockquote {
+  border-left: 3px solid var(--mozz-amber);
+  background: color-mix(in srgb, var(--mozz-amber) 8%, transparent);
+}
+
+.prose img.excalidraw-img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 12px;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.08);
+}
+
+[data-theme="dark"] .prose img.excalidraw-dark {
+  border-color: var(--border-default);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.48);
+}

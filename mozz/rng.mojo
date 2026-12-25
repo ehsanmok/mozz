@@ -112,9 +112,13 @@ struct Xoshiro256(ImplicitlyCopyable):
     """
 
     var s0: UInt64
+    """State word 0."""
     var s1: UInt64
+    """State word 1."""
     var s2: UInt64
+    """State word 2."""
     var s3: UInt64
+    """State word 3."""
 
     def __init__(out self, seed: UInt64 = 0):
         """Initialize the PRNG from a 64-bit seed.
