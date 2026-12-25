@@ -1,6 +1,6 @@
 package:
   name: mozz
-  version: "0.2.3"
+  version: "0.3.0"
 
 source:
   path: .
@@ -14,18 +14,24 @@ build:
 requirements:
   run:
     - mojo >=1.3.0,<2.0.0
+  # Not a dependency: `mozz.gpu` needs it, and nothing else imports that. A
+  # constraint pins the version for those who add it and installs nothing.
+  run_constraints:
+    - max-core ==26.8
 
 about:
   homepage: https://github.com/ehsanmok/mozz
   license: MIT
-  summary: Pure-Mojo fuzzing and property-based testing library
+  license_file:
+    - LICENSE
+    - mozz/gpu/LICENSE-GPU.md
+  summary: Property-based testing and fuzzing for Mojo
   description: |
-    mozz is a zero-external-dependency fuzzing and property-based testing
-    library for Mojo.  Features include:
+    mozz finds inputs that break your code and hands back the smallest one.
+    It has no dependencies besides Mojo.
 
-    - Raw byte fuzzing via fuzz() with mutation-based input generation
-    - Typed property tests via forall[T]() with Arbitrary trait
-    - Byte property tests via forall_bytes()
-    - Standalone delta-debugging minimizer (shrink_bytes)
-    - Crash deduplication, replay, and report generation
-    - Pure Mojo — no libFuzzer, no compiler flags required
+    - forall(): property tests over types and composable strategies
+    - Automatic shrinking, with a line that replays each failure
+    - run_state_machine(): random sequences of operations
+    - fuzz(): byte fuzzing that catches, minimizes and saves aborts and hangs
+    - mozz.gpu: the same on a GPU; opt-in, needs max-core (MAX License)
