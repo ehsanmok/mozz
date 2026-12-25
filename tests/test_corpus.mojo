@@ -3,6 +3,8 @@
 Covers: default seeds, deduplication, pick(), add(), max size eviction.
 """
 
+from std.os import listdir
+from std.tempfile import TemporaryDirectory
 from std.testing import (
     assert_equal,
     assert_true,
@@ -139,6 +141,36 @@ def test_constructor_from_list() raises:
     seeds.append(s3^)
     var c = Corpus(seeds)
     assert_equal(c.size(), 2)
+
+
+def test_eviction_drops_the_oldest() raises:
+    """A full corpus must forget entries in the order they were added."""
+    var c = Corpus(List[List[UInt8]]())
+    for i in range(MAX_CORPUS_SIZE + 2):
+        c.add([UInt8(i % 256), UInt8((i // 256) % 256), 7])
+    assert_equal(c.get(0), [UInt8(2), UInt8(0), UInt8(7)])
+    # An evicted entry is new again; a retained one is not.
+    var evicted: List[UInt8] = [0, 0, 7]
+    assert_true(c.insert(Span(evicted)))
+    var kept: List[UInt8] = [9, 0, 7]
+    assert_false(c.insert(Span(kept)))
+
+
+def test_save_keeps_existing_files() raises:
+    """Saving a second corpus must not overwrite the first (0.2.3 did)."""
+    with TemporaryDirectory() as dir:
+        Corpus([[UInt8(1)], [UInt8(2)]]).save(dir)
+        Corpus([[UInt8(3)], [UInt8(1)]]).save(dir)
+        assert_equal(len(listdir(dir)), 3)
+        assert_equal(Corpus.load(dir).size(), 3)
+
+
+def test_save_quotes_nothing() raises:
+    """Directories are created without a shell, so any name works."""
+    with TemporaryDirectory() as dir:
+        var odd = dir + "/it's $(odd); name"
+        Corpus([[UInt8(1)]]).save(odd)
+        assert_equal(Corpus.load(odd).size(), 1)
 
 
 def main() raises:

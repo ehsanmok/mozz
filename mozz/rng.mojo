@@ -19,6 +19,33 @@ Example:
 """
 
 from std.memory import Pointer
+from std.time import perf_counter_ns
+
+comptime _GAMMA: UInt64 = 0x9E3779B97F4A7C15
+comptime _LANES = 8
+comptime _WIDE_FILL_MIN = 192
+"""Buffer size from which `fill` seeds and runs eight generators at once."""
+
+
+@always_inline
+def _mix64[
+    width: Int
+](x: SIMD[DType.uint64, width]) -> SIMD[DType.uint64, width]:
+    """The splitmix64 finalizer, lane by lane.
+
+    Parameters:
+        width: Number of lanes.
+
+    Args:
+        x: Values to mix.
+
+    Returns:
+        Well-mixed values, one per lane.
+    """
+    var z = x
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    return z ^ (z >> 31)
 
 
 @always_inline
@@ -31,11 +58,8 @@ def _splitmix64(mut state: UInt64) -> UInt64:
     Returns:
         A well-mixed 64-bit value derived from the new state.
     """
-    state += 0x9E3779B97F4A7C15
-    var z = state
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
-    return z ^ (z >> 31)
+    state += _GAMMA
+    return _mix64[1](state)
 
 
 @always_inline
@@ -52,26 +76,34 @@ def _rotl64(x: UInt64, k: Int) -> UInt64:
     return (x << UInt64(k)) | (x >> UInt64(64 - k))
 
 
-def _default_seed() -> UInt64:
-    """Generate a non-deterministic seed from a stack-variable address.
+def resolve_seed(seed: UInt64) -> UInt64:
+    """Return ``seed``, or a fresh nonzero seed when it is 0.
 
-    Takes the address of a local ``UInt64`` variable; ASLR ensures the
-    address differs between processes and (usually) between calls.
-    Uses no OS calls or ``time`` module — works on all Mojo targets.
+    Callers print the resolved value, so a run started without a seed can
+    still be repeated.
+
+    Args:
+        seed: Requested seed; 0 asks for a new one.
 
     Returns:
-        A ``UInt64`` derived from a stack address XOR'd with a constant.
+        A nonzero seed.
     """
+    if seed != 0:
+        return seed
+    # The clock separates runs; the stack address separates processes that
+    # start in the same tick.
     var x: UInt64 = 0
-    var p = Pointer[UInt64, _](to=x)
-    return UInt64(Int(p)) ^ 0xDEADBEEFCAFEBABE
+    var address = UInt64(Int(Pointer(to=x)))
+    # 32 bits is plenty to vary runs and short enough to retype.
+    var fresh = _mix64[1](UInt64(perf_counter_ns()) ^ (address << 20)) >> 32
+    return fresh if fresh != 0 else 1
 
 
 struct Xoshiro256(ImplicitlyCopyable):
     """Xoshiro256++ PRNG.
 
     Deterministic when constructed with an explicit nonzero ``seed``.
-    Passing ``seed=0`` generates entropy from a stack address.
+    Passing ``seed=0`` picks a fresh seed from the clock.
 
     All internal state is ``UInt64``; no heap allocation.
 
@@ -87,13 +119,13 @@ struct Xoshiro256(ImplicitlyCopyable):
     def __init__(out self, seed: UInt64 = 0):
         """Initialize the PRNG from a 64-bit seed.
 
-        If ``seed`` is 0 a non-deterministic seed is derived from a stack
-        address (sufficient entropy for fuzzing, not cryptographic).
+        If ``seed`` is 0 a non-deterministic seed is derived from the clock
+        (enough for fuzzing, not cryptographic).
 
         Args:
             seed: Seed value.  Pass the same value to replay a run.
         """
-        var s = seed if seed != 0 else _default_seed()
+        var s = resolve_seed(seed)
         self.s0 = _splitmix64(s)
         self.s1 = _splitmix64(s)
         self.s2 = _splitmix64(s)
@@ -140,7 +172,8 @@ struct Xoshiro256(ImplicitlyCopyable):
     def next_below(mut self, n: UInt64) -> UInt64:
         """Return a uniformly random value in ``[0, n)``.
 
-        Uses rejection sampling to avoid modulo bias.
+        Unbiased. Uses Lemire's multiply-shift, which needs a division only
+        in the rare case that a draw has to be checked for rejection.
 
         Args:
             n: Upper bound (exclusive).  Must be > 0.
@@ -150,12 +183,12 @@ struct Xoshiro256(ImplicitlyCopyable):
         """
         if n <= 1:
             return 0
-        # Rejection sampling: reject values in the incomplete top bucket
-        var threshold = (0 - n) % n  # = (2^64 - n) % n
-        while True:
-            var r = self.next_u64()
-            if r >= threshold:
-                return r % n
+        var product = UInt128(self.next_u64()) * UInt128(n)
+        if UInt64(product & 0xFFFFFFFFFFFFFFFF) < n:
+            var threshold = (0 - n) % n  # (2^64 - n) mod n
+            while UInt64(product & 0xFFFFFFFFFFFFFFFF) < threshold:
+                product = UInt128(self.next_u64()) * UInt128(n)
+        return UInt64(product >> 64)
 
     @always_inline
     def next_bool(mut self) -> Bool:
@@ -169,22 +202,44 @@ struct Xoshiro256(ImplicitlyCopyable):
     def fill(mut self, mut buf: List[UInt8]):
         """Fill ``buf`` with uniformly random bytes.
 
-        Uses a single 8-byte store (``bitcast[UInt64]``) per PRNG call instead
-        of eight individual byte extractions — avoids 7 shifts, 8 masks, and
-        8 casts per 8-byte block.
+        Short buffers take one 8-byte store per PRNG call. Longer ones seed
+        eight independent generators from this one and step them together.
 
         Args:
-            buf: Destination byte list (modified in-place via unsafe pointer).
+            buf: Destination byte list (modified in-place).
         """
         var n = len(buf)
         var ptr = buf.unsafe_ptr()
         var i = 0
-        # One u64 store per 8 bytes — no shift/mask overhead
+        if n >= _WIDE_FILL_MIN:
+            var base = self.next_u64()
+            var lane = SIMD[DType.uint64, _LANES](0, 1, 2, 3, 4, 5, 6, 7)
+            var s0 = _mix64[_LANES](base + lane * _GAMMA)
+            var s1 = _mix64[_LANES](base + (lane + 8) * _GAMMA)
+            var s2 = _mix64[_LANES](base + (lane + 16) * _GAMMA)
+            var s3 = _mix64[_LANES](base + (lane + 24) * _GAMMA)
+            while i + 64 <= n:
+                var sum = s0 + s3
+                var result = ((sum << 23) | (sum >> 41)) + s0
+                ptr.unsafe_offset(i).unsafe_bitcast[UInt64]().unsafe_store(
+                    result
+                )
+                var t = s1 << 17
+                s2 ^= s0
+                s3 ^= s1
+                s1 ^= s2
+                s0 ^= s3
+                s2 ^= t
+                s3 = (s3 << 45) | (s3 >> 19)
+                i += 64
         while i + 8 <= n:
-            var v = self.next_u64()
-            ptr.unsafe_offset(i).unsafe_bitcast[UInt64]().unsafe_store(v)
+            ptr.unsafe_offset(i).unsafe_bitcast[UInt64]().unsafe_store(
+                self.next_u64()
+            )
             i += 8
-        # Scalar tail for remaining < 8 bytes
-        while i < n:
-            ptr.unsafe_offset(i).unsafe_store(self.next_byte())
-            i += 1
+        if i < n:
+            var v = self.next_u64()
+            while i < n:
+                ptr.unsafe_offset(i).unsafe_store(UInt8(v & 0xFF))
+                v >>= 8
+                i += 1

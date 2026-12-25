@@ -1,19 +1,22 @@
 """Corpus management for fuzzing.
 
-Manages the set of seed inputs fed to the mutators.  Deduplication is
-performed via FNV-1a 64-bit hashing so duplicate inputs are never stored
-twice.  When the corpus exceeds ``MAX_CORPUS_SIZE`` seeds the oldest
-entry is evicted (FIFO order).
+Manages the set of seed inputs fed to the mutators. Duplicate inputs, found
+by a 64-bit content hash, are stored once. Past ``MAX_CORPUS_SIZE`` seeds the
+oldest is replaced.
 
 Example:
     ```mojo
     var corpus = Corpus.default()
     var seed_bytes: List[UInt8] = [0x01, 0x02, 0x03]
     corpus.add(seed_bytes)
-    var seed = corpus.pick(rng)   # Span[UInt8, _] borrow
+    var seed = corpus.pick(rng)   # a copy
     print(corpus.size())
     ```
 """
+
+from std.collections import Set
+from std.os import listdir, makedirs
+from std.os.path import exists, isdir
 
 from .rng import Xoshiro256
 
@@ -36,19 +39,60 @@ def _fnv1a64(data: Span[UInt8, _]) -> UInt64:
     return h
 
 
-struct Corpus(Movable):
+@always_inline
+def _hash_bytes(data: Span[UInt8, _]) -> UInt64:
+    """A fast 64-bit content hash: multiply-fold over 8-byte words.
+
+    Args:
+        data: Bytes to hash.
+
+    Returns:
+        64-bit hash; stable across runs and platforms of one endianness.
+    """
+    comptime K0: UInt64 = 0xA0761D6478BD642F
+    comptime K1: UInt64 = 0xE7037ED1A0B428DB
+    var n = len(data)
+    var ptr = data.unsafe_ptr()
+    var h = K0 ^ UInt64(n)
+    var i = 0
+    while i + 8 <= n:
+        var word = ptr.unsafe_offset(i).unsafe_bitcast[UInt64]()
+        h = _fold(h ^ word.unsafe_load(), K1)
+        i += 8
+    var tail: UInt64 = 0
+    while i < n:
+        tail = (tail << 8) | UInt64(ptr.unsafe_offset(i).unsafe_load())
+        i += 1
+    return _fold(h ^ tail, K0)
+
+
+@always_inline
+def _fold(a: UInt64, b: UInt64) -> UInt64:
+    """Multiply to 128 bits and xor the halves together.
+
+    Args:
+        a: First factor.
+        b: Second factor.
+
+    Returns:
+        The folded product.
+    """
+    var product = UInt128(a) * UInt128(b)
+    return UInt64(product >> 64) ^ UInt64(product & 0xFFFFFFFFFFFFFFFF)
+
+
+struct Corpus(Copyable, Sized):
     """A deduplicated, bounded set of fuzzing seed inputs.
 
-    Seeds are stored as ``List[UInt8]``.  At most ``MAX_CORPUS_SIZE`` seeds
-    are kept; inserting beyond the limit evicts the oldest entry (index 0).
-
-    Fields:
-        _seeds:  Ordered list of seed byte buffers.
-        _hashes: FNV-1a 64-bit hash of each seed for O(n) dedup.
+    At most ``MAX_CORPUS_SIZE`` seeds are kept; inserting beyond the limit
+    replaces the oldest. Index 0 is always the oldest seed.
     """
 
     var _seeds: List[List[UInt8]]
     var _hashes: List[UInt64]
+    var _known: Set[UInt64]
+    var _head: Int
+    """Position of the oldest seed once the ring is full."""
 
     def __init__(out self, seeds: List[List[UInt8]]):
         """Create a corpus pre-populated with ``seeds``.
@@ -58,10 +102,12 @@ struct Corpus(Movable):
         Args:
             seeds: Initial seed list.
         """
-        self._seeds = List[List[UInt8]]()
-        self._hashes = List[UInt64]()
+        self._seeds = List[List[UInt8]](capacity=len(seeds))
+        self._hashes = List[UInt64](capacity=len(seeds))
+        self._known = Set[UInt64]()
+        self._head = 0
         for i in range(len(seeds)):
-            self._insert(seeds[i].copy())
+            _ = self.insert(Span(seeds[i]))
 
     @staticmethod
     def default() -> Corpus:
@@ -72,33 +118,31 @@ struct Corpus(Movable):
         Returns:
             A ``Corpus`` with four entries.
         """
-        var seeds = List[List[UInt8]]()
-        seeds.append(List[UInt8]())
-        var s1: List[UInt8] = [0x00]
-        seeds.append(s1^)
-        var s2: List[UInt8] = [0xFF]
-        seeds.append(s2^)
-        var s3: List[UInt8] = [0x00, 0x00]
-        seeds.append(s3^)
+        var seeds: List[List[UInt8]] = [[], [0x00], [0xFF], [0x00, 0x00]]
         return Corpus(seeds)
 
-    def _insert(mut self, data: List[UInt8]):
-        """Insert ``data`` if not already present; evict oldest if at capacity.
+    def insert(mut self, data: Span[UInt8, _]) -> Bool:
+        """Insert ``data`` unless present; replace the oldest at capacity.
 
         Args:
-            data: Seed to insert.
+            data: Seed to copy in.
+
+        Returns:
+            ``True`` if the seed was new.
         """
-        var h = _fnv1a64(Span[UInt8, _](data))
-        # Dedup check
-        for i in range(len(self._hashes)):
-            if self._hashes[i] == h:
-                return
-        # Evict oldest if at capacity
-        if len(self._seeds) >= MAX_CORPUS_SIZE:
-            _ = self._seeds.pop(0)
-            _ = self._hashes.pop(0)
-        self._seeds.append(data.copy())
-        self._hashes.append(h)
+        var h = _hash_bytes(data)
+        if h in self._known:
+            return False
+        self._known.add(h)
+        if len(self._seeds) < MAX_CORPUS_SIZE:
+            self._seeds.append(List[UInt8](data))
+            self._hashes.append(h)
+            return True
+        self._known.discard(self._hashes[self._head])
+        self._seeds[self._head] = List[UInt8](data)
+        self._hashes[self._head] = h
+        self._head = (self._head + 1) % MAX_CORPUS_SIZE
+        return True
 
     def add(mut self, input: List[UInt8]):
         """Add ``input`` to the corpus (deduplication applied).
@@ -106,30 +150,55 @@ struct Corpus(Movable):
         Args:
             input: The bytes to add.
         """
-        self._insert(input)
+        _ = self.insert(Span(input))
 
-    def pick(self, mut rng: Xoshiro256) -> List[UInt8]:
-        """Return a randomly selected seed (uniform over the corpus).
+    @always_inline
+    def _slot(self, i: Int) -> Int:
+        """Map an age-ordered index to a storage slot.
 
-        Biases slightly toward recently added seeds (last 20%) with 40%
-        probability when the corpus has more than 10 entries.
+        Args:
+            i: Index, 0 being the oldest.
+
+        Returns:
+            Position in ``_seeds``.
+        """
+        if self._head == 0:
+            return i
+        return (self._head + i) % len(self._seeds)
+
+    @always_inline
+    def pick_index(self, mut rng: Xoshiro256) -> Int:
+        """Choose a seed index, favoring recent seeds.
+
+        With more than 10 entries, 40% of picks come from the newest 20%.
 
         Args:
             rng: PRNG state (advanced in-place).
 
         Returns:
-            A copy of the selected seed bytes.
+            An index for ``view`` or ``get``; -1 if the corpus is empty.
         """
         var n = len(self._seeds)
         if n == 0:
-            return List[UInt8]()
-        var idx: Int
+            return -1
         if n > 10 and rng.next_below(10) < 4:
-            var recent_start = n - max(1, n // 5)
-            idx = recent_start + Int(rng.next_below(UInt64(n - recent_start)))
-        else:
-            idx = Int(rng.next_below(UInt64(n)))
-        return self._seeds[idx].copy()
+            var recent = max(1, n // 5)
+            return n - recent + Int(rng.next_below(UInt64(recent)))
+        return Int(rng.next_below(UInt64(n)))
+
+    def pick(self, mut rng: Xoshiro256) -> List[UInt8]:
+        """Return a copy of a randomly selected seed.
+
+        Args:
+            rng: PRNG state (advanced in-place).
+
+        Returns:
+            A copy of the selected seed bytes; empty for an empty corpus.
+        """
+        var i = self.pick_index(rng)
+        if i < 0:
+            return List[UInt8]()
+        return self.get(i)
 
     def size(self) -> Int:
         """Return the current number of seeds in the corpus.
@@ -138,6 +207,32 @@ struct Corpus(Movable):
             Seed count.
         """
         return len(self._seeds)
+
+    def __len__(self) -> Int:
+        """Return the current number of seeds in the corpus.
+
+        Returns:
+            Seed count.
+        """
+        return len(self._seeds)
+
+    @always_inline
+    def view(self, i: Int) -> ImmSpan[UInt8, origin_of(self)]:
+        """Borrow the seed at index ``i`` without copying it.
+
+        Args:
+            i: Zero-based seed index; must be in ``[0, size())``.
+
+        Returns:
+            The seed bytes at position ``i``.
+        """
+        # Every seed lives as long as `self` does and only a `mut` method can
+        # replace one, so the span can carry the origin of the whole corpus.
+        ref seed = self._seeds[self._slot(i)]
+        return ImmSpan[UInt8, origin_of(self)](
+            unsafe_ptr=seed.unsafe_ptr().unsafe_origin_cast[origin_of(self)](),
+            length=len(seed),
+        )
 
     def get(self, i: Int) -> List[UInt8]:
         """Return a copy of the seed at index ``i``.
@@ -148,46 +243,40 @@ struct Corpus(Movable):
         Returns:
             A copy of the seed bytes at position ``i``.
         """
-        return self._seeds[i].copy()
+        return self._seeds[self._slot(i)].copy()
 
     @staticmethod
     def load(dir: String) raises -> Corpus:
-        """Load all ``*.bin`` files from ``dir`` as seeds.
-
-        Files are read in arbitrary order.  Invalid or empty files are
-        skipped silently.
+        """Load every non-empty ``*.bin`` file in ``dir``, in name order.
 
         Args:
-            dir: Path to the directory containing ``.bin`` seed files.
+            dir: Path to the directory containing ``.bin`` seed files. One
+                that does not exist yet gives an empty corpus.
 
         Returns:
             A new ``Corpus`` populated with the loaded seeds.
 
         Raises:
-            Error: If ``dir`` cannot be opened or listed.
+            Error: If ``dir`` or a seed in it cannot be read.
         """
         var seeds = List[List[UInt8]]()
-        var listing = _list_bin_files(dir)
-        for i in range(len(listing)):
-            try:
-                var data = _read_file(listing[i])
-                if len(data) > 0:
-                    seeds.append(data^)
-            except:
-                pass
+        for path in _list_bin_files(dir):
+            var data = _read_file(path)
+            if len(data) > 0:
+                seeds.append(data^)
         return Corpus(seeds)
 
     @staticmethod
     def list_crashes(crash_dir: String) raises -> List[String]:
-        """Return sorted paths of all crash inputs in ``crash_dir``.
+        """Return sorted paths of all saved inputs in ``crash_dir``.
 
         Args:
             crash_dir: Directory written by ``fuzz()``'s ``crash_dir`` option.
 
         Returns:
             List of file paths (e.g. ``".mozz_crashes/crash_0001.bin"``),
-            sorted lexicographically (which matches numeric order given the
-            zero-padded names).
+            sorted by name, which is also numeric order. Empty if the
+            directory does not exist.
 
         Raises:
             Error: If the directory cannot be listed.
@@ -197,8 +286,6 @@ struct Corpus(Movable):
     @staticmethod
     def load_crash(path: String) raises -> List[UInt8]:
         """Read a single crash input from ``path``.
-
-        Convenience wrapper around file I/O for use in replay harnesses.
 
         Args:
             path: Path to a ``crash_NNNN.bin`` file produced by ``fuzz()``.
@@ -212,10 +299,10 @@ struct Corpus(Movable):
         return _read_file(path)
 
     def save(self, dir: String) raises:
-        """Save all corpus seeds to ``dir`` as ``seed_NNNN.bin`` files.
+        """Save every seed to ``dir`` as ``seed_<content hash>.bin``.
 
-        Existing files are not overwritten (new files get the next
-        available index).
+        A name depends only on the bytes, so saving again adds the new seeds
+        and rewrites nothing that is already there.
 
         Args:
             dir: Destination directory (created if absent).
@@ -226,15 +313,32 @@ struct Corpus(Movable):
         """
         _mkdir(dir)
         for i in range(len(self._seeds)):
-            var path = dir + "/seed_" + _zero_pad(i, 4) + ".bin"
-            _write_file(path, self._seeds[i].copy())
+            var path = dir + "/seed_" + _hex64(self._hashes[i]) + ".bin"
+            if not exists(path):
+                _write_file(path, self._seeds[i])
 
 
 # ── File I/O helpers ──────────────────────────────────────────────────────────
 
 
+def _hex64(value: UInt64) -> String:
+    """Format ``value`` as 16 lowercase hex digits.
+
+    Args:
+        value: Number to format.
+
+    Returns:
+        A fixed-width hex string.
+    """
+    comptime DIGITS = "0123456789abcdef"
+    var text = String(capacity_bytes=16)
+    for i in range(16):
+        text += DIGITS[byte=Int((value >> UInt64(60 - 4 * i)) & 0xF)]
+    return text^
+
+
 def _zero_pad(n: Int, width: Int) -> String:
-    """Return ``n`` formatted as a zero-padded decimal string of ``width`` digits.
+    """Return ``n`` as a zero-padded decimal string of ``width`` digits.
 
     Args:
         n:     Non-negative integer.
@@ -243,32 +347,8 @@ def _zero_pad(n: Int, width: Int) -> String:
     Returns:
         Zero-padded string representation.
     """
-    var s = String(n)
-    while s.byte_length() < width:
-        var next = "0" + s
-        s = next^
-    return s
-
-
-def _validate_shell_path(path: String) raises:
-    """Raise if ``path`` contains characters unsafe for shell single-quoting.
-
-    Single quotes are used to wrap paths in shell commands (``'path'``).
-    A literal ``'`` inside the path would break out of the quoting and allow
-    arbitrary command injection.
-
-    Args:
-        path: Path to validate.
-
-    Raises:
-        Error: If the path contains a single-quote character.
-    """
-    if "'" in path:
-        raise Error(
-            "mozz: path contains single quote which is unsafe for shell"
-            " quoting: "
-            + path
-        )
+    var digits = String(n)
+    return "0" * max(0, width - digits.byte_length()) + digits
 
 
 def _mkdir(path: String) raises:
@@ -278,28 +358,9 @@ def _mkdir(path: String) raises:
         path: Directory path to create.
 
     Raises:
-        Error: If the directory cannot be created or the path is unsafe.
+        Error: If the directory cannot be created.
     """
-    _validate_shell_path(path)
-    _ = _run_shell("mkdir -p '" + path + "'")
-
-
-def _run_shell(cmd: String) -> Int:
-    """Run a shell command; return 0 on success, non-zero on failure.
-
-    Args:
-        cmd: Shell command string (passed to ``sh -c``).
-
-    Returns:
-        0 on success, non-zero on failure.
-    """
-    from std.subprocess import run as _run
-
-    try:
-        _ = _run(cmd)
-        return 0
-    except:
-        return 1
+    makedirs(path, exist_ok=True)
 
 
 def _read_file(path: String) raises -> List[UInt8]:
@@ -333,39 +394,22 @@ def _write_file(path: String, data: List[UInt8]) raises:
 
 
 def _list_bin_files(dir: String) raises -> List[String]:
-    """Return a list of ``*.bin`` file paths in ``dir``.
-
-    Uses the platform ``ls`` command.  Returns an empty list if the
-    directory does not exist.
+    """Return the ``*.bin`` file paths in ``dir``, sorted by name.
 
     Args:
         dir: Directory to search.
 
     Returns:
-        List of absolute (or relative) file paths ending in ``.bin``.
+        Paths starting with ``dir``; empty if the directory does not exist.
 
     Raises:
-        Error: If the subprocess cannot be spawned or the path is unsafe.
+        Error: If the directory exists but cannot be listed.
     """
-    _validate_shell_path(dir)
     var paths = List[String]()
-    var tmp = (
-        "/tmp/mozz_ls_"
-        + String(Int(_fnv1a64(Span[UInt8, _](dir.as_bytes()))))
-        + ".txt"
-    )
-
-    _ = _run_shell("ls '" + dir + "'/*.bin > '" + tmp + "' 2>/dev/null")
-
-    try:
-        with open(tmp, "r") as f:
-            var content = f.read()
-            var lines = content.split("\n")
-            for i in range(len(lines)):
-                var l = lines[i].strip()
-                if l.byte_length() > 0:
-                    paths.append(String(l))
-    except:
-        pass
-    _ = _run_shell("rm -f '" + tmp + "'")
+    if not isdir(dir):
+        return paths^
+    for name in listdir(dir):
+        if String(name).endswith(".bin"):
+            paths.append(dir + "/" + String(name))
+    sort(paths)
     return paths^

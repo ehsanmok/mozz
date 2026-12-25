@@ -281,6 +281,7 @@ from .mutator import (
     BlockDuplication,
     Splice,
     BoundaryInt,
+    DictionaryToken,
     default_mutator,
 )
 from .corpus import Corpus

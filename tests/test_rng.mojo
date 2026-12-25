@@ -10,7 +10,8 @@ from std.testing import (
     assert_not_equal,
     TestSuite,
 )
-from mozz.rng import Xoshiro256
+from std.time import sleep
+from mozz.rng import Xoshiro256, resolve_seed
 
 
 def test_same_seed_same_sequence() raises:
@@ -140,6 +141,32 @@ def test_copyable() raises:
     var forked = orig.copy()
     for _ in range(20):
         assert_equal(orig.next_u64(), forked.next_u64())
+
+
+def test_resolve_seed() raises:
+    """Zero picks a usable seed; anything else is kept."""
+    assert_equal(resolve_seed(17), 17)
+    var a = resolve_seed(0)
+    assert_not_equal(a, 0)
+    sleep(0.001)  # the clock is the entropy source
+    assert_not_equal(a, resolve_seed(0))
+
+
+def test_fill_large_buffer() raises:
+    """The wide path must fill every byte and stay deterministic."""
+    for size in [191, 192, 193, 255, 256, 1_000, 4_099]:
+        var a = Xoshiro256(seed=3)
+        var b = Xoshiro256(seed=3)
+        var x = List[UInt8](length=size, fill=0)
+        var y = List[UInt8](length=size, fill=0xFF)
+        a.fill(x)
+        b.fill(y)
+        assert_equal(x, y)
+        assert_equal(a.next_u64(), b.next_u64())
+        var ones = 0
+        for v in x:
+            ones += Int(v & 1)
+        assert_true(ones > size // 3 and ones < size - size // 3)
 
 
 def main() raises:

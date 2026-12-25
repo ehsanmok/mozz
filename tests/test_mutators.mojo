@@ -11,6 +11,7 @@ from std.testing import (
     assert_not_equal,
     TestSuite,
 )
+from mozz.corpus import Corpus
 from mozz.rng import Xoshiro256
 from mozz.mutator import (
     BitFlip,
@@ -20,6 +21,7 @@ from mozz.mutator import (
     BlockDuplication,
     Splice,
     BoundaryInt,
+    DictionaryToken,
     MutatorChain,
     MutatorId,
     default_mutator,
@@ -256,6 +258,32 @@ def test_mutator_empty_input_safe() raises:
     _ = BoundaryInt().mutate(span, rng)
     var corpus = _make_corpus()
     _ = Splice(corpus).mutate(span, rng)
+
+
+def test_apply_matches_mutate() raises:
+    """Reusing a buffer must give the same bytes as allocating one."""
+    var chain = default_mutator().with_dictionary(["GET", "POST"])
+    var pool: List[List[UInt8]] = [[1, 2, 3, 4, 5, 6, 7, 8], [9, 9]]
+    chain.update_corpus(pool)
+    var a = Xoshiro256(seed=5)
+    var b = Xoshiro256(seed=5)
+    var input: List[UInt8] = [10, 20, 30, 40, 50]
+    var buffer = List[UInt8](length=300, fill=0xEE)
+    for _ in range(2_000):
+        chain.apply(Span(input), Corpus(pool), a, buffer)
+        assert_equal(buffer, chain.mutate(Span(input), b))
+
+
+def test_dictionary_inserts_whole_tokens() raises:
+    """The result must contain one of the tokens."""
+    var chain = MutatorChain([MutatorId.DICTIONARY], [1]).with_dictionary(
+        ["GET", "POST"]
+    )
+    var rng = Xoshiro256(seed=8)
+    var input: List[UInt8] = [0, 0, 0, 0, 0, 0]
+    for _ in range(_RUNS):
+        var text = String(from_utf8_lossy=chain.mutate(Span(input), rng))
+        assert_true("GET" in text or "POST" in text)
 
 
 def main() raises:
