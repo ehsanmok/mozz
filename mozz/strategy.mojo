@@ -64,13 +64,13 @@ trait Strategy(Deinitable, Movable):
         ...
 
     def map[
-        U: Generable, F: def(var Self.Value) raises -> U
-    ](deinit self, var f: F) -> Mapped[Self, U, F]:
+        Result: Generable, Function: def(var Self.Value) raises -> Result
+    ](deinit self, var f: Function) -> Mapped[Self, Result, Function]:
         """Transform every value.
 
         Parameters:
-            U: Result type.
-            F: Type of the function.
+            Result:   Result type.
+            Function: Type of the function.
 
         Args:
             f: Function to apply.
@@ -78,18 +78,18 @@ trait Strategy(Deinitable, Movable):
         Returns:
             A strategy for the results.
         """
-        return Mapped[Self, U, F](self^, f^)
+        return Mapped[Self, Result, Function](self^, f^)
 
     def filter[
-        F: def(Self.Value) raises -> Bool
-    ](deinit self, var f: F) -> Filtered[Self, F]:
+        Function: def(Self.Value) raises -> Bool
+    ](deinit self, var f: Function) -> Filtered[Self, Function]:
         """Keep only values that satisfy ``f``.
 
         Tries 100 values before giving up on the trial. Prefer building valid
         values with ``map`` when few would pass.
 
         Parameters:
-            F: Type of the predicate.
+            Function: Type of the predicate.
 
         Args:
             f: Predicate.
@@ -97,16 +97,16 @@ trait Strategy(Deinitable, Movable):
         Returns:
             A strategy for the values that pass.
         """
-        return Filtered[Self, F](self^, f^)
+        return Filtered[Self, Function](self^, f^)
 
     def flat_map[
-        T: Strategy, F: def(var Self.Value) raises -> T
-    ](deinit self, var f: F) -> FlatMapped[Self, T, F]:
+        Next: Strategy, Function: def(var Self.Value) raises -> Next
+    ](deinit self, var f: Function) -> FlatMapped[Self, Next, Function]:
         """Choose the next strategy from a generated value.
 
         Parameters:
-            T: Type of the resulting strategy.
-            F: Type of the function.
+            Next:     Type of the resulting strategy.
+            Function: Type of the function.
 
         Args:
             f: Returns the strategy to draw from.
@@ -114,7 +114,7 @@ trait Strategy(Deinitable, Movable):
         Returns:
             A strategy for the final values.
         """
-        return FlatMapped[Self, T, F](self^, f^)
+        return FlatMapped[Self, Next, Function](self^, f^)
 
 
 struct Mapped[S_: Strategy, U_: Generable, F_: def(var S_.Value) raises -> U_](

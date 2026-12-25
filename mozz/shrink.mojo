@@ -381,7 +381,23 @@ struct Shrinker(Movable):
                     candidate[j] += amount
                     if not self._try(trial, candidate^):
                         amount //= 2
+            self._borrow(trial, i)
             i += 1
+
+    def _borrow(
+        mut self, trial: Some[def(mut Source) raises -> Bool], i: Int
+    ) raises:
+        """Lower number ``i`` and make up for it with the largest possible next
+        one, for values built from several numbers, such as high and low
+        words."""
+        for halve in [True, False]:
+            ref tape = self.best.src.tape
+            if i + 1 >= len(tape) or tape[i] == 0:
+                return
+            var candidate = tape.copy()
+            candidate[i] = tape[i] // 2 if halve else tape[i] - 1
+            candidate[i + 1] = UInt64.max
+            _ = self._try(trial, candidate^)
 
     def _lower_and_drop(
         mut self, trial: Some[def(mut Source) raises -> Bool]

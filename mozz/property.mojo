@@ -19,16 +19,20 @@ Example:
     ```
 """
 
+from std.builtin.rebind import downcast
 from std.os.path import dirname, exists
 
+from .arbitrary import Fuzzable
 from .corpus import _mkdir
+from .derive import arbitrary
 from .isolate import SharedMemory, run_isolated
 from .minimize import ddmin
 from .rng import Xoshiro256, resolve_seed
 from .show import show_value
+from .simplify import NeutralShrink, ShrinkStrategy
 from .shrink import RETURNED_FALSE, Attempt, Shrinker, attempt
 from .source import REJECTED, Mirror, Source, format_tape, parse_tape
-from .strategy import Strategy
+from .strategy import Generable, Strategy
 
 
 # ── Strategies ────────────────────────────────────────────────────────────────
@@ -93,6 +97,241 @@ def forall[
         regressions=regressions,
         isolate=isolate,
     )
+
+
+def forall[
+    T: Generable
+](
+    prop: Some[def(T) raises -> Bool],
+    *,
+    trials: Int = 1_000,
+    seed: UInt64 = 0,
+    examples: List[T] = List[T](),
+    max_shrinks: Int = 5_000,
+    replay: String = "",
+    regressions: String = "",
+    isolate: Bool = False,
+) raises:
+    """Test a property on values of a type, generated from its fields.
+
+    ```mojo
+    from mozz import forall
+
+    @fieldwise_init
+    struct Color(Copyable, Writable):
+        var r: UInt8
+        var g: UInt8
+        var b: UInt8
+
+    def main() raises:
+        forall[Color](lambda (c: Color) -> Bool: 255 - (255 - c.r) == c.r)
+    ```
+
+    Parameters:
+        T: The type. See ``mozz.derive`` for what is supported.
+
+    Args:
+        prop:        The property. Returning ``False`` or raising is a failure;
+            ``assume`` skips a value.
+        trials:      How many values to test.
+        seed:        PRNG seed; 0 picks one, which a failure report shows.
+        examples:    Values to test first, every time.
+        max_shrinks: Most candidates to run while simplifying a failure.
+        replay:      Run only this one value.
+        regressions: File that remembers failures.
+        isolate:     Test in a forked child, so that an abort is a failure.
+
+    Raises:
+        Error: If the property fails, with the simplest failing value.
+    """
+    comptime if conforms_to(T, Fuzzable):
+        # Its own generator gives the shrinker nothing to work with, but it
+        # comes with a minimizer.
+        comptime F = downcast[T, Fuzzable & Deinitable]
+
+        def inner(value: F) raises {imm prop} -> Bool:
+            return prop(rebind[T](value))
+
+        for i in range(len(examples)):
+            _check_example(prop, examples[i], i)
+        _forall_shrinking(
+            arbitrary[F](),
+            inner,
+            NeutralShrink[F](),
+            trials=trials,
+            seed=seed,
+            max_shrinks=max_shrinks,
+            replay=replay,
+        )
+    else:
+        forall(
+            arbitrary[T](),
+            prop,
+            trials=trials,
+            seed=seed,
+            examples=examples,
+            max_shrinks=max_shrinks,
+            replay=replay,
+            regressions=regressions,
+            isolate=isolate,
+        )
+
+
+def forall[
+    S: Strategy, R: ShrinkStrategy
+](
+    strategy: S,
+    prop: Some[def(S.Value) raises -> Bool],
+    *,
+    shrink: R,
+    trials: Int = 1_000,
+    seed: UInt64 = 0,
+    max_shrinks: Int = 5_000,
+    replay: String = "",
+) raises:
+    """Test a property and simplify failures with your own strategy.
+
+    Parameters:
+        S: Type of the strategy.
+        R: Type of the shrink strategy.
+
+    Args:
+        strategy:    What values to generate.
+        prop:        The property.
+        shrink:      How to simplify a failing value, instead of the built-in
+            way.
+        trials:      How many values to test.
+        seed:        PRNG seed; 0 picks one, which a failure report shows.
+        max_shrinks: Most candidates to run while simplifying.
+        replay:      Run only this one value.
+
+    Raises:
+        Error: If the property fails, with the simplest failing value.
+    """
+    _forall_shrinking(
+        strategy,
+        prop,
+        shrink,
+        trials=trials,
+        seed=seed,
+        max_shrinks=max_shrinks,
+        replay=replay,
+    )
+
+
+def forall[
+    T: Generable, R: ShrinkStrategy
+](
+    prop: Some[def(T) raises -> Bool],
+    *,
+    shrink: R,
+    trials: Int = 1_000,
+    seed: UInt64 = 0,
+    max_shrinks: Int = 5_000,
+    replay: String = "",
+) raises:
+    """Test a property on a derived type with your own shrink strategy.
+
+    Parameters:
+        T: The type.
+        R: Type of the shrink strategy.
+
+    Args:
+        prop:        The property.
+        shrink:      How to simplify a failing value.
+        trials:      How many values to test.
+        seed:        PRNG seed; 0 picks one, which a failure report shows.
+        max_shrinks: Most candidates to run while simplifying.
+        replay:      Run only this one value.
+
+    Raises:
+        Error: If the property fails, with the simplest failing value.
+    """
+    _forall_shrinking(
+        arbitrary[T](),
+        prop,
+        shrink,
+        trials=trials,
+        seed=seed,
+        max_shrinks=max_shrinks,
+        replay=replay,
+    )
+
+
+def _forall_shrinking[
+    S: Strategy, R: ShrinkStrategy
+](
+    strategy: S,
+    prop: Some[def(S.Value) raises -> Bool],
+    shrink: R,
+    *,
+    trials: Int,
+    seed: UInt64,
+    max_shrinks: Int,
+    replay: String,
+) raises:
+    """Find a failure, then simplify the value itself."""
+    comptime assert (
+        R.Value == S.Value
+    ), "forall: shrink= is for a different type than the strategy"
+
+    def trial(mut src: Source) raises {imm strategy, imm prop} -> Bool:
+        return prop(strategy.draw(src))
+
+    var found = _search(
+        trial,
+        trials=trials,
+        seed=seed,
+        max_shrinks=0,
+        replay=replay,
+        regressions="",
+        isolate=False,
+    )
+    if not found:
+        return
+    ref tape = found.value().original
+    var src = Source(replay=tape.copy())
+    var value = strategy.draw(src)
+    var original = show_value(value)
+    var failure = Attempt(Source(Xoshiro256(1)))
+    failure.fail(.RAISED, _failure(prop, value).or_else(RETURNED_FALSE))
+    var key = failure.key()
+
+    var steps = 0
+    var runs = 0
+    var improved = True
+    while improved and runs < max_shrinks:
+        improved = False
+        for var candidate in shrink.shrink(rebind[R.Value](value)):
+            runs += 1
+            var simpler = rebind_var[S.Value](candidate^)
+            var error = _failure(prop, simpler)
+            if error and error.value() != REJECTED:
+                var next = Attempt(Source(Xoshiro256(1)))
+                next.fail(.RAISED, error.take())
+                if next.key() == key:
+                    swap(value, simpler)
+                    swap(failure, next)
+                    steps += 1
+                    improved = True
+                    break
+            if runs >= max_shrinks:
+                break
+
+    var out = String(
+        "mozz: property failed after ",
+        _trials(found.value().trials),
+        "\n  value:    ",
+        _indented(show_value(value)),
+    )
+    if steps > 0:
+        out += String("\n  found as: ", _shortened(original))
+    out += String("\n  error:    ", _indented(failure.message))
+    if steps > 0:
+        out += String("\n  shrunk:   ", steps, " steps, ", runs, " runs")
+    out += String("\n  seed:     ", found.value().seed)
+    # The value itself has no tape, so the replay starts from the original.
+    raise Error(out, '\n  replay:   replay="', format_tape(tape), '"')
 
 
 def _check_example[

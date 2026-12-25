@@ -306,6 +306,7 @@ from .property import (
     run_trials,
     sample,
 )
+from .derive import Arbitrary, arbitrary
 from .isolate import Outcome, OutcomeKind, run_isolated
 from .runner import (
     Crash,
@@ -317,6 +318,14 @@ from .runner import (
     run_fuzz,
 )
 from .show import show_value
+from .simplify import (
+    BoundaryShrink,
+    NeutralShrink,
+    RemoveElement,
+    ShrinkStrategy,
+    compose_shrink,
+    minimize_value,
+)
 from .source import Source, assume
 from .strategy import (
     Generable,

@@ -18,9 +18,10 @@ Example:
     ```
 """
 
-from std.memory import Layout, alloc
-
+from .derive import _draw_type
 from .rng import Xoshiro256
+from .simplify import minimize_value
+from .source import Source
 
 
 # ── Fuzzable trait ─────────────────────────────────────────────────────────────
@@ -444,93 +445,62 @@ struct FuzzableBytes:
         return out^
 
 
-# ── Parametric generator / minimizer ──────────────────────────────────────────
+# ── Any type ──────────────────────────────────────────────────────────────────
 
 
-struct Gen[T: ImplicitlyCopyable]:
-    """Compile-time-dispatched generator and minimizer for built-in types.
+struct Gen[T: ImplicitlyCopyable & Deinitable]:
+    """Generator and minimizer for a type, derived from its fields.
 
-    Provides a unified parametric API so callers write ``Gen[UInt8].generate(rng)``
-    instead of ``FuzzableUInt8.generate(rng)``.  Supported type parameters:
-    ``Bool``, ``UInt8``, ``UInt16``, ``UInt32``, ``UInt64``, ``Int``,
-    ``String``.  For ``List[UInt8]`` use ``FuzzableBytes`` directly (generic
-    list instantiations are not yet dispatchable via ``comptime if``).
+    The three-function form of ``forall`` and hand-written ``Fuzzable`` types
+    use this to handle their parts.
 
-    For user-defined types, write a companion ``FuzzableMyType`` struct
-    following the same ``generate`` / ``minimize`` static-method pattern and
-    pass it explicitly to ``forall()``.
+    Parameters:
+        T: A number, ``Bool``, ``String``, or a struct of supported types.
 
     Example:
         ```mojo
-        var rng = Xoshiro256(seed=1)
-        var v = Gen[UInt16].generate(rng)      # boundary-biased UInt16
-        var smaller = Gen[UInt16].minimize(v)   # simpler candidates
+        from mozz import Gen
+        from mozz.rng import Xoshiro256
+
+        def main() raises:
+            var rng = Xoshiro256(seed=1)
+            var v = Gen[UInt16].generate(rng)
+            print(v, Gen[UInt16].minimize(v))
         ```
     """
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> Self.T:
-        """Generate a random instance of ``T`` using boundary-biased sampling.
+        """Generate a value, favoring corner cases.
 
         Args:
             rng: PRNG state (advanced in-place).
 
         Returns:
-            A pseudo-random value of type ``T``.
+            A pseudo-random value.
         """
-        comptime if Self.T == Bool:
-            return rebind[Self.T](FuzzableBool.generate(rng))
-        elif Self.T == UInt8:
-            return rebind[Self.T](FuzzableUInt8.generate(rng))
-        elif Self.T == UInt16:
-            return rebind[Self.T](FuzzableUInt16.generate(rng))
-        elif Self.T == UInt32:
-            return rebind[Self.T](FuzzableUInt32.generate(rng))
-        elif Self.T == UInt64:
-            return rebind[Self.T](FuzzableUInt64.generate(rng))
-        elif Self.T == Int:
-            return rebind[Self.T](FuzzableInt.generate(rng))
+        comptime if Self.T == Int:
+            return rebind_var[Self.T](FuzzableInt.generate(rng))
         elif Self.T == String:
-            return rebind[Self.T](FuzzableString.generate(rng))
+            return rebind_var[Self.T](FuzzableString.generate(rng))
         else:
-            comptime assert (
-                False
-            ), "Gen[T]: unsupported T; write a FuzzableXXX helper"
-        return alloc(Layout[Self.T](length=1)).unsafe_leak()[]
+            var src = Source(rng)
+            while True:
+                try:
+                    var value = _draw_type[Self.T](src)
+                    rng = src.rng
+                    return value^
+                except:
+                    continue  # an Arbitrary field turned the draw down
 
     @staticmethod
     def minimize(value: Self.T) -> List[Self.T]:
-        """Return simpler variants of ``value`` for counterexample minimization.
+        """List simpler values.
 
         Args:
-            value: The counterexample to simplify.
+            value: Value to simplify.
 
         Returns:
-            A list of simpler variants (may be empty).
+            Candidates, simplest first; empty if there is nothing simpler.
         """
-        comptime if Self.T == Bool:
-            var r = FuzzableBool.minimize(rebind[Bool](value))
-            return rebind_var[List[Self.T]](r^)
-        elif Self.T == UInt8:
-            var r = FuzzableUInt8.minimize(rebind[UInt8](value))
-            return rebind_var[List[Self.T]](r^)
-        elif Self.T == UInt16:
-            var r = FuzzableUInt16.minimize(rebind[UInt16](value))
-            return rebind_var[List[Self.T]](r^)
-        elif Self.T == UInt32:
-            var r = FuzzableUInt32.minimize(rebind[UInt32](value))
-            return rebind_var[List[Self.T]](r^)
-        elif Self.T == UInt64:
-            var r = FuzzableUInt64.minimize(rebind[UInt64](value))
-            return rebind_var[List[Self.T]](r^)
-        elif Self.T == Int:
-            var r = FuzzableInt.minimize(rebind[Int](value))
-            return rebind_var[List[Self.T]](r^)
-        elif Self.T == String:
-            var r = FuzzableString.minimize(rebind[String](value))
-            return rebind_var[List[Self.T]](r^)
-        else:
-            comptime assert (
-                False
-            ), "Gen[T]: unsupported T; write a FuzzableXXX helper"
-            return List[Self.T]()
+        return minimize_value(value)

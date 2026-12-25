@@ -1,6 +1,7 @@
 """Turns generated values into text for failure reports."""
 
 from std.builtin.rebind import downcast
+from std.collections import Set
 
 
 trait _ShowsItself:
@@ -33,6 +34,16 @@ __extension Tuple(_ShowsItself):
                 out += ", "
             out += show_value(self[i])
         return out + (",)" if Self.Ts.length == 1 else ")")
+
+
+__extension Set(_ShowsItself):
+    def _show(self) -> String:
+        var out = String("{")
+        for item in self:
+            if out.byte_length() > 1:
+                out += ", "
+            out += show_value(item)
+        return out + "}"
 
 
 __extension Dict(_ShowsItself):
