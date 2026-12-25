@@ -10,6 +10,6 @@ repos:
     hooks:
     -   id: mojo-format
         name: Mojo Format
-        entry: pixi run format
+        entry: pixi run -e dev mojo format mozz tests examples benchmark
         language: system
         pass_filenames: false

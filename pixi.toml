@@ -31,48 +31,66 @@ publish = true
 # speaks its API.
 backend = { name = "pixi-build-rattler-build", version = ">=0.3.13" }
 
+# `max-core` is never installed by depending on mozz. If a consumer adds it,
+# which `mozz.gpu` needs, it has to be the version that code compiles against:
+# a run constraint pins without pulling.
+[package.run-constraints]
+max-core = "==26.8"
+
 [dependencies]
-mozz = { path = "." }
 mojo = ">=1.3.0,<2.0.0"
 
+# The GPU path. `max-core` is governed by the MAX License rather than by this
+# project's MIT license; see `mozz/gpu/LICENSE-GPU.md`. Keeping it in a feature
+# leaves the default environment the shape a consumer of the package gets.
+[feature.gpu.dependencies]
+max-core = "==26.8"
+
+# Docs and formatting: `pixi run -e dev <task>`.
+[feature.dev]
+# For mojodoc alone; the library itself resolves without this channel.
+channels = ["https://prefix.dev/mojo-forge"]
+
 [feature.dev.dependencies]
-git        = ">=2"               # For version checks and pre-commit
+git        = ">=2"
 pre-commit = ">=4.2.0,<5"
-mojodoc    = { git = "https://github.com/ehsanmok/mojodoc.git", tag = "v0.1.3" }
+
+[feature.dev.target.linux-64.dependencies]
+mojodoc = ">=0.3.0,<0.4"
+
+[feature.dev.target.osx-arm64.dependencies]
+mojodoc = ">=0.3.0,<0.4"
+
+# mojo-forge has no linux-aarch64 build of it.
+[feature.dev.target.linux-aarch64.dependencies]
+mojodoc = { git = "https://github.com/ehsanmok/mojodoc.git", tag = "v0.3.0" }
 
 [environments]
-default = { features = ["dev"], solve-group = "default" }
-dev     = { features = ["dev"], solve-group = "default" }
+default = { solve-group = "default" }
+gpu     = { features = ["gpu"], solve-group = "default" }
+dev     = { features = ["gpu", "dev"], solve-group = "default" }
 
 [tasks]
 # ── Tests ────────────────────────────────────────────────────────────────────
-test-rng       = "mojo -I . tests/test_rng.mojo"
-test-mutators  = "mojo -I . tests/test_mutators.mojo"
-test-corpus    = "mojo -I . tests/test_corpus.mojo"
-test-arbitrary = "mojo -I . tests/test_arbitrary.mojo"
-test-property  = "mojo -I . tests/test_property.mojo"
-test-runner    = "mojo -I . tests/test_runner.mojo"
+# Runs tests/ and examples/ several files at a time; a new file is picked up by
+# being there.
+tests = "python3 tools/run_tests.py"
+# One file or directory: `pixi run test tests/test_rng.mojo`.
+test  = { cmd = "python3 tools/run_tests.py {{ path }}", args = ["path"] }
+# An arbitrary file with `-I .` supplied.
+run   = { cmd = "mojo -I . {{ file }}", args = ["file"] }
+examples = "python3 tools/run_tests.py examples"
 
-tests = { cmd = "mojo -I . tests/test_rng.mojo && mojo -I . tests/test_mutators.mojo && mojo -I . tests/test_corpus.mojo && mojo -I . tests/test_arbitrary.mojo && mojo -I . tests/test_property.mojo && mojo -I . tests/test_runner.mojo && mojo -I . examples/01_raw_bytes.mojo && mojo -I . examples/02_property_test.mojo && mojo -I . examples/03_custom_arbitrary.mojo && mojo -I . examples/04_replay_crash.mojo" }
+# ── Benchmarks ───────────────────────────────────────────────────────────────
+bench        = "mojo -I . benchmark/bench_runner.mojo"
+bench-engine = "mkdir -p target && mojo build -I . benchmark/bench_engine.mojo -o target/bench_engine && target/bench_engine"
 
-# ── Examples ─────────────────────────────────────────────────────────────────
-example-raw-bytes     = "mojo -I . examples/01_raw_bytes.mojo"
-example-property-test = "mojo -I . examples/02_property_test.mojo"
-example-custom-type   = "mojo -I . examples/03_custom_arbitrary.mojo"
-example-replay        = "mojo -I . examples/04_replay_crash.mojo"
-
-examples = { cmd = "mojo -I . examples/01_raw_bytes.mojo && mojo -I . examples/02_property_test.mojo && mojo -I . examples/03_custom_arbitrary.mojo && mojo -I . examples/04_replay_crash.mojo" }
-
-# ── Benchmark ─────────────────────────────────────────────────────────────────
-bench = "mojo -I . benchmark/bench_runner.mojo"
-
-# ── Docs (powered by mojodoc) ─────────────────────────────────────────────────
-# docs:       build + serve at http://localhost:3000/mozz/ (blocks terminal)
-# docs-build: build static HTML → target/doc/ (for CI / GitHub Pages)
-docs       = "mojodoc ./mozz --open"
-docs-build = "mojodoc ./mozz --out-dir target/doc --base-url /mozz/"
-
-# ── Format ────────────────────────────────────────────────────────────────────
+# ── Docs and formatting: `pixi run -e dev <task>` ────────────────────────────
+[feature.dev.tasks]
+# docs: build and serve at http://localhost:3000 (blocks the terminal)
+# docs-build: static HTML in target/doc/ for GitHub Pages
+docs       = "mojodoc serve ./mozz --open"
+docs-build = "mojodoc build ./mozz --out-dir target/doc --base-url /mozz/"
 install-pre-commit = "pre-commit install"
 format       = { cmd = "mojo format mozz tests examples benchmark", depends-on = ["install-pre-commit"] }
-format-check = { cmd = "bash -c 'mojo format mozz tests examples benchmark && git diff --exit-code mozz tests examples benchmark || (echo \"Error: Code is not formatted. Run \\\"pixi run format\\\" to fix.\" && exit 1)'" }
+format-check = "mojo format --quiet mozz tests examples benchmark && git diff --exit-code mozz tests examples benchmark"
