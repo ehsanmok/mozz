@@ -1,7 +1,7 @@
 """Property-based testing and fuzzing.
 
-State what should always be true, and ``forall`` looks for a value that breaks
-it. Give ``fuzz`` a function that takes bytes, and it looks for an input that
+State what should always be true, and `forall` looks for a value that breaks
+it. Give `fuzz` a function that takes bytes, and it looks for an input that
 makes it abort or hang. Both reduce what they find to the simplest input that
 still fails, and print how to repeat it.
 
@@ -25,12 +25,12 @@ def main() raises:
 
 | To test | Use |
 |---|---|
-| Values | ``forall`` with a type or a strategy such as ``integers`` or ``lists`` |
-| Types with rules | ``Arbitrary`` |
-| Sequences of calls | ``StateMachine`` and ``run_state_machine`` |
-| Parsers | ``fuzz``, ``run_fuzz`` and ``replay`` |
-| One risky call | ``run_isolated`` |
-| Code on a GPU | ``mozz.gpu``, which needs ``max-core`` |
+| Values | `forall` with a type or a strategy such as `integers` or `lists` |
+| Types with rules | `Arbitrary` |
+| Sequences of calls | `StateMachine` and `run_state_machine` |
+| Parsers | `fuzz`, `run_fuzz` and `replay` |
+| One risky call | `run_isolated` |
+| Code on a GPU | `mozz.gpu`, which needs `max-core` |
 
 The [tutorial](https://ehsanmok.github.io/mozz/) covers all of these.
 """

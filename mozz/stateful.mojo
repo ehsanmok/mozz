@@ -1,38 +1,37 @@
 """Tests code with state by running random sequences of operations.
 
-Describe the operations once. ``run_state_machine`` tries many sequences, and
+Describe the operations once. `run_state_machine` tries many sequences, and
 when one breaks it reduces it to the shortest sequence that still does.
 
-Example:
-    ```mojo
-    from mozz import Source, StateMachine, integers, run_state_machine
+```mojo
+from mozz import Source, StateMachine, integers, run_state_machine
 
-    struct StackMachine(StateMachine):
-        var real: List[Int]  # the code under test
-        var size: Int        # the model: what we expect
+struct StackMachine(StateMachine):
+    var real: List[Int]  # the code under test
+    var size: Int        # the model: what we expect
 
-        def __init__(out self):
-            self.real = []
-            self.size = 0
+    def __init__(out self):
+        self.real = []
+        self.size = 0
 
-        def step(mut self, mut src: Source) raises:
-            if self.size == 0 or src.choose(1) == 0:
-                var item = src.draw(integers(0, 9))
-                src.note("push(", item, ")")
-                self.real.append(item)
-                self.size += 1
-            else:
-                src.note("pop()")
-                _ = self.real.pop()
-                self.size -= 1
+    def step(mut self, mut src: Source) raises:
+        if self.size == 0 or src.choose(1) == 0:
+            var item = src.draw(integers(0, 9))
+            src.note("push(", item, ")")
+            self.real.append(item)
+            self.size += 1
+        else:
+            src.note("pop()")
+            _ = self.real.pop()
+            self.size -= 1
 
-        def check(self) raises:
-            if len(self.real) != self.size:
-                raise Error("wrong size")
+    def check(self) raises:
+        if len(self.real) != self.size:
+            raise Error("wrong size")
 
-    def main() raises:
-        run_state_machine[StackMachine]()
-    ```
+def main() raises:
+    run_state_machine[StackMachine]()
+```
 """
 
 from .property import run_trials
@@ -49,8 +48,8 @@ trait StateMachine(Deinitable, Movable):
     def step(mut self, mut src: Source) raises:
         """Pick one operation, run it, and compare the result with the model.
 
-        Use ``src.choose`` to pick, with the simplest operation first, and
-        ``src.note`` to name the operation before running it. ``assume`` skips
+        Use `src.choose` to pick, with the simplest operation first, and
+        `src.note` to name the operation before running it. `assume` skips
         the step if the operation does not apply; call it before changing
         anything.
 

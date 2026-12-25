@@ -1,21 +1,20 @@
 """Generators and minimizers for built-in types.
 
-Each ``Fuzzable*`` struct pairs a ``generate`` with a ``minimize``. They work
-with the three-function form of ``forall`` and in any code that has an
-``Xoshiro256``. For properties over your own types, ``forall[T](prop)`` and the
-strategies in ``mozz.strategy`` need neither function.
+Each `Fuzzable*` struct pairs a `generate` with a `minimize`. They work
+with the three-function form of `forall` and in any code that has an
+`Xoshiro256`. For properties over your own types, `forall[T](prop)` and the
+strategies in `mozz.strategy` need neither function.
 
-Example:
-    ```mojo
-    from mozz import FuzzableString, FuzzableUInt16
-    from mozz.rng import Xoshiro256
+```mojo
+from mozz import FuzzableString, FuzzableUInt16
+from mozz.rng import Xoshiro256
 
-    def main() raises:
-        var rng = Xoshiro256(seed=99)
-        print(FuzzableUInt16.generate(rng))  # corner cases come up often
-        print(FuzzableString.generate(rng))  # valid UTF-8
-        print(FuzzableUInt16.minimize(100))  # [0, 50, 75, 88, 94, 97, 99]
-    ```
+def main() raises:
+    var rng = Xoshiro256(seed=99)
+    print(FuzzableUInt16.generate(rng))  # corner cases come up often
+    print(FuzzableString.generate(rng))  # valid UTF-8
+    print(FuzzableUInt16.minimize(100))  # [0, 50, 75, 88, 94, 97, 99]
+```
 """
 
 from .derive import _draw_type
@@ -30,33 +29,33 @@ from .source import Source
 trait Fuzzable(Copyable, Movable):
     """Trait for types that can generate random instances of themselves.
 
-    Implement ``generate(rng)`` to produce a random value and optionally
-    ``minimize(value)`` to return simpler variants for counterexample
+    Implement `generate(rng)` to produce a random value and optionally
+    `minimize(value)` to return simpler variants for counterexample
     minimization.
 
-    Types implementing ``Fuzzable`` work automatically with ``forall[T]()``
-    and ``forall_bytes()``.
+    Types implementing `Fuzzable` work automatically with `forall[T]()`
+    and `forall_bytes()`.
 
     Note:
-        Requires ``Copyable`` and ``Movable`` because ``minimize()`` returns
-        ``List[Self]``, which requires ``Self: Copyable``.
+        Requires `Copyable` and `Movable` because `minimize()` returns
+        `List[Self]`, which requires `Self: Copyable`.
     """
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> Self:
-        """Generate a random instance of ``Self``.
+        """Generate a random instance of `Self`.
 
         Args:
             rng: PRNG state (advanced in-place).
 
         Returns:
-            A pseudo-random value of type ``Self``.
+            A pseudo-random value of type `Self`.
         """
         ...
 
     @staticmethod
     def minimize(value: Self) -> List[Self]:
-        """Return simpler variants of ``value`` for counterexample minimization.
+        """Return simpler variants of `value` for counterexample minimization.
 
         The default implementation returns an empty list (no minimization).
         Override to provide problem-specific simplifications.
@@ -74,7 +73,7 @@ trait Fuzzable(Copyable, Movable):
 
 
 struct FuzzableBool:
-    """``Fuzzable`` implementation for ``Bool``."""
+    """`Fuzzable` implementation for `Bool`."""
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> Bool:
@@ -84,13 +83,13 @@ struct FuzzableBool:
             rng: PRNG state (advanced in-place).
 
         Returns:
-            ``True`` or ``False`` with equal probability.
+            `True` or `False` with equal probability.
         """
         return rng.next_bool()
 
     @staticmethod
     def minimize(value: Bool) -> List[Bool]:
-        """Minimize: ``True`` → ``[False]``, ``False`` → ``[]``.
+        """Minimize: `True` → `[False]`, `False` → `[]`.
 
         Args:
             value: The value to minimize.
@@ -144,9 +143,9 @@ def _random_integer[
 def _simpler_integers[
     dtype: DType
 ](value: Scalar[dtype]) -> List[Scalar[dtype]] where dtype.is_integral():
-    """List values between 0 and ``value``, simplest first.
+    """List values between 0 and `value`, simplest first.
 
-    The distances to ``value`` halve down to 1, so repeatedly taking the first
+    The distances to `value` halve down to 1, so repeatedly taking the first
     candidate that still fails is a binary search that ends exactly on the
     boundary.
 
@@ -187,141 +186,141 @@ def _halve[
 
 
 struct FuzzableUInt8:
-    """``Fuzzable`` implementation for ``UInt8``."""
+    """`Fuzzable` implementation for `UInt8`."""
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> UInt8:
-        """Generate a ``UInt8``, favoring corner cases and small values.
+        """Generate a `UInt8`, favoring corner cases and small values.
 
         Args:
             rng: PRNG state (advanced in-place).
 
         Returns:
-            A pseudo-random ``UInt8``.
+            A pseudo-random `UInt8`.
         """
         return _random_integer[DType.uint8](rng)
 
     @staticmethod
     def minimize(value: UInt8) -> List[UInt8]:
-        """List simpler values: 0 first, then ever closer to ``value``.
+        """List simpler values: 0 first, then ever closer to `value`.
 
         Args:
             value: Value to minimize.
 
         Returns:
-            Simpler ``UInt8`` values.
+            Simpler `UInt8` values.
         """
         return _simpler_integers(value)
 
 
 struct FuzzableUInt16:
-    """``Fuzzable`` implementation for ``UInt16``."""
+    """`Fuzzable` implementation for `UInt16`."""
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> UInt16:
-        """Generate a ``UInt16``, favoring corner cases and small values.
+        """Generate a `UInt16`, favoring corner cases and small values.
 
         Args:
             rng: PRNG state (advanced in-place).
 
         Returns:
-            A pseudo-random ``UInt16``.
+            A pseudo-random `UInt16`.
         """
         return _random_integer[DType.uint16](rng)
 
     @staticmethod
     def minimize(value: UInt16) -> List[UInt16]:
-        """List simpler values: 0 first, then ever closer to ``value``.
+        """List simpler values: 0 first, then ever closer to `value`.
 
         Args:
             value: Value to minimize.
 
         Returns:
-            Simpler ``UInt16`` values.
+            Simpler `UInt16` values.
         """
         return _simpler_integers(value)
 
 
 struct FuzzableUInt32:
-    """``Fuzzable`` implementation for ``UInt32``."""
+    """`Fuzzable` implementation for `UInt32`."""
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> UInt32:
-        """Generate a ``UInt32``, favoring corner cases and small values.
+        """Generate a `UInt32`, favoring corner cases and small values.
 
         Args:
             rng: PRNG state (advanced in-place).
 
         Returns:
-            A pseudo-random ``UInt32``.
+            A pseudo-random `UInt32`.
         """
         return _random_integer[DType.uint32](rng)
 
     @staticmethod
     def minimize(value: UInt32) -> List[UInt32]:
-        """List simpler values: 0 first, then ever closer to ``value``.
+        """List simpler values: 0 first, then ever closer to `value`.
 
         Args:
             value: Value to minimize.
 
         Returns:
-            Simpler ``UInt32`` values.
+            Simpler `UInt32` values.
         """
         return _simpler_integers(value)
 
 
 struct FuzzableUInt64:
-    """``Fuzzable`` implementation for ``UInt64``."""
+    """`Fuzzable` implementation for `UInt64`."""
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> UInt64:
-        """Generate a ``UInt64``, favoring corner cases and small values.
+        """Generate a `UInt64`, favoring corner cases and small values.
 
         Args:
             rng: PRNG state (advanced in-place).
 
         Returns:
-            A pseudo-random ``UInt64``.
+            A pseudo-random `UInt64`.
         """
         return _random_integer[DType.uint64](rng)
 
     @staticmethod
     def minimize(value: UInt64) -> List[UInt64]:
-        """List simpler values: 0 first, then ever closer to ``value``.
+        """List simpler values: 0 first, then ever closer to `value`.
 
         Args:
             value: Value to minimize.
 
         Returns:
-            Simpler ``UInt64`` values.
+            Simpler `UInt64` values.
         """
         return _simpler_integers(value)
 
 
 struct FuzzableInt:
-    """``Fuzzable`` implementation for ``Int``."""
+    """`Fuzzable` implementation for `Int`."""
 
     @staticmethod
     def generate(mut rng: Xoshiro256) -> Int:
-        """Generate an ``Int``, favoring corner cases and small values.
+        """Generate an `Int`, favoring corner cases and small values.
 
         Args:
             rng: PRNG state (advanced in-place).
 
         Returns:
-            A pseudo-random ``Int``.
+            A pseudo-random `Int`.
         """
         return _random_integer[DType.int](rng)
 
     @staticmethod
     def minimize(value: Int) -> List[Int]:
-        """List simpler values: 0 first, then ever closer to ``value``.
+        """List simpler values: 0 first, then ever closer to `value`.
 
         Args:
             value: Value to minimize.
 
         Returns:
-            Simpler ``Int`` values.
+            Simpler `Int` values.
         """
         return _simpler_integers(value)
 
@@ -330,7 +329,7 @@ struct FuzzableInt:
 
 
 struct FuzzableString:
-    """``Fuzzable`` implementation for ``String``.
+    """`Fuzzable` implementation for `String`.
 
     Generates valid UTF-8 of up to 256 code points: 70% printable ASCII, 15%
     tabs and newlines, 15% two-byte characters.
@@ -396,7 +395,7 @@ struct FuzzableString:
 
 
 struct FuzzableBytes:
-    """``Fuzzable`` implementation for raw bytes ``List[UInt8]``.
+    """`Fuzzable` implementation for raw bytes `List[UInt8]`.
 
     Generates 0 to 256 uniformly random bytes.
     """
@@ -424,7 +423,7 @@ struct FuzzableBytes:
             value: Bytes to minimize.
 
         Returns:
-            The empty list, then ``value`` without its second half, its first
+            The empty list, then `value` without its second half, its first
             half, a quarter, and so on down to single bytes.
         """
         var n = len(value)
@@ -451,22 +450,21 @@ struct FuzzableBytes:
 struct Gen[T: ImplicitlyCopyable & Deinitable]:
     """Generator and minimizer for a type, derived from its fields.
 
-    The three-function form of ``forall`` and hand-written ``Fuzzable`` types
+    The three-function form of `forall` and hand-written `Fuzzable` types
     use this to handle their parts.
 
     Parameters:
-        T: A number, ``Bool``, ``String``, or a struct of supported types.
+        T: A number, `Bool`, `String`, or a struct of supported types.
 
-    Example:
-        ```mojo
-        from mozz import Gen
-        from mozz.rng import Xoshiro256
+    ```mojo
+    from mozz import Gen
+    from mozz.rng import Xoshiro256
 
-        def main() raises:
-            var rng = Xoshiro256(seed=1)
-            var v = Gen[UInt16].generate(rng)
-            print(v, Gen[UInt16].minimize(v))
-        ```
+    def main() raises:
+        var rng = Xoshiro256(seed=1)
+        var v = Gen[UInt16].generate(rng)
+        print(v, Gen[UInt16].minimize(v))
+    ```
     """
 
     @staticmethod

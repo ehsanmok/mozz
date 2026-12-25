@@ -23,7 +23,7 @@ trait Chooser:
     """A source of bounded random numbers, on the host or on a device."""
 
     def next(mut self, limit: UInt64) -> UInt64:
-        """Draw a number from 0 to ``limit``, both included.
+        """Draw a number from 0 to `limit`, both included.
 
         Args:
             limit: Largest result.
@@ -34,7 +34,7 @@ trait Chooser:
         ...
 
     def next_near(mut self, limit: UInt64) -> UInt64:
-        """Draw like ``next``, but favor small numbers and both ends.
+        """Draw like `next`, but favor small numbers and both ends.
 
         Args:
             limit: Largest result.
@@ -72,7 +72,7 @@ struct Draws(Chooser, ImplicitlyCopyable, RegisterPassable):
 
     @always_inline
     def next(mut self, limit: UInt64) -> UInt64:
-        """Draw a number from 0 to ``limit``, both included.
+        """Draw a number from 0 to `limit`, both included.
 
         Args:
             limit: Largest result.
@@ -88,7 +88,7 @@ struct Draws(Chooser, ImplicitlyCopyable, RegisterPassable):
 
     @always_inline
     def next_near(mut self, limit: UInt64) -> UInt64:
-        """Draw like ``next``, but favor small numbers and both ends.
+        """Draw like `next`, but favor small numbers and both ends.
 
         Args:
             limit: Largest result.
@@ -156,7 +156,7 @@ struct TapeWriter(Chooser):
 
 
 struct SourceChooser[origin: MutOrigin](Chooser):
-    """Lets the shrinker's ``Source`` feed a device generator.
+    """Lets the shrinker's `Source` feed a device generator.
 
     Parameters:
         origin: Origin of the source.
@@ -238,7 +238,7 @@ __extension SIMD(_DeviceVector):
 def draw_value[T: DeviceValue, C: Chooser](mut src: C) -> T:
     """Generate a value of a type from its fields.
 
-    Supports numbers, ``Bool``, ``SIMD`` vectors, and structs of these.
+    Supports numbers, `Bool`, `SIMD` vectors, and structs of these.
 
     Parameters:
         T: The type.
@@ -259,7 +259,7 @@ def draw_value[T: DeviceValue, C: Chooser](mut src: C) -> T:
 def _construct[
     T: AnyType, o: MutOrigin, C: Chooser
 ](slot: Pointer[T, o], mut src: C):
-    """Build a ``T`` in uninitialized memory. Works on a device."""
+    """Build a `T` in uninitialized memory. Works on a device."""
     comptime integer = _position[T, _INTEGERS]()
     comptime float = _position[T, _FLOATS]()
     comptime if integer >= 0:

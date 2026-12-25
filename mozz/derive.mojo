@@ -1,10 +1,10 @@
 """Derives strategies from types.
 
-``forall[Color](prop)`` and ``arbitrary[Color]()`` read the fields of ``Color``
-at compile time and generate each one. Numbers, ``Bool``, ``String``, ``List``,
-``Optional``, ``Dict``, ``Set``, ``Tuple`` and structs of these work without
+`forall[Color](prop)` and `arbitrary[Color]()` read the fields of `Color`
+at compile time and generate each one. Numbers, `Bool`, `String`, `List`,
+`Optional`, `Dict`, `Set`, `Tuple` and structs of these work without
 any code. A type whose fields must agree with each other implements
-``Arbitrary``:
+`Arbitrary`:
 
 ```mojo
 from mozz import Arbitrary, Source, forall, integers
@@ -62,7 +62,7 @@ trait Arbitrary(Deinitable, Movable):
             A valid value.
 
         Raises:
-            Error: To reject the trial, as ``assume`` does.
+            Error: To reject the trial, as `assume` does.
         """
         ...
 
@@ -262,7 +262,7 @@ def _draw_list[E: Generable](mut src: Source) raises -> List[E]:
 def _construct[
     T: AnyType, o: MutOrigin
 ](slot: Pointer[T, o], mut src: Source) raises:
-    """Construct a ``T`` in uninitialized memory."""
+    """Construct a `T` in uninitialized memory."""
     comptime integer = _position[T, _INTEGERS]()
     comptime float = _position[T, _FLOATS]()
     comptime if integer >= 0:
@@ -317,7 +317,7 @@ def _construct[
 
 
 def _position[T: AnyType, dtypes: List[DType]]() -> Int:
-    """Find which of ``dtypes`` ``T`` is a scalar of, or -1."""
+    """Find which of `dtypes` `T` is a scalar of, or -1."""
     comptime for i in range(len(dtypes)):
         comptime if T == Scalar[dtypes[i]]:
             return i

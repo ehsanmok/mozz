@@ -1,22 +1,21 @@
 """Byte-level mutation operators for fuzzing.
 
-Eight mutators, and a weighted ``MutatorChain`` that picks one per call.
+Eight mutators, and a weighted `MutatorChain` that picks one per call.
 
-Every mutator has two methods. ``mutate`` returns a new ``List[UInt8]``.
-``apply`` writes into a list the caller reuses, which is what ``fuzz()`` calls:
+Every mutator has two methods. `mutate` returns a new `List[UInt8]`.
+`apply` writes into a list the caller reuses, which is what `fuzz()` calls:
 once the list has grown to the working size, a mutation allocates nothing.
 
-Use ``default_mutator()`` to get the standard weighted chain.
+Use `default_mutator()` to get the standard weighted chain.
 
-Example:
-    ```mojo
-    from mozz import Xoshiro256, default_mutator
+```mojo
+from mozz import Xoshiro256, default_mutator
 
-    var rng = Xoshiro256(seed=1)
-    var chain = default_mutator()
-    var input: List[UInt8] = [0x48, 0x65, 0x6C, 0x6C, 0x6F]  # "Hello"
-    var mutated = chain.mutate(input, rng)
-    ```
+var rng = Xoshiro256(seed=1)
+var chain = default_mutator()
+var input: List[UInt8] = [0x48, 0x65, 0x6C, 0x6C, 0x6F]  # "Hello"
+var mutated = chain.mutate(input, rng)
+```
 """
 
 from std.memory import unsafe_memcpy
@@ -62,7 +61,7 @@ def _boundary_byte(mut rng: Xoshiro256) -> UInt8:
         rng: PRNG state (advanced in-place).
 
     Returns:
-        A member of ``_BOUNDARY_BYTES``.
+        A member of `_BOUNDARY_BYTES`.
     """
     var table = materialize[_BOUNDARY_BYTES]()
     return table[Int(rng.next_below(7))]
@@ -70,7 +69,7 @@ def _boundary_byte(mut rng: Xoshiro256) -> UInt8:
 
 @always_inline
 def _copy_to(input: ImmSpan[UInt8, _], mut dst: List[UInt8]):
-    """Make ``dst`` a copy of ``input``, reusing its allocation.
+    """Make `dst` a copy of `input`, reusing its allocation.
 
     Args:
         input: Bytes to copy.
@@ -89,7 +88,7 @@ def _replace(
     middle: ImmSpan[UInt8, _],
     mut dst: List[UInt8],
 ):
-    """Set ``dst`` to ``input[:start] + middle + input[end:]``.
+    """Set `dst` to `input[:start] + middle + input[end:]`.
 
     Args:
         input:  Source bytes.
@@ -133,24 +132,24 @@ def _word_bytes(word: UInt64) -> Array[UInt8, 8]:
 
 
 struct MutatorId:
-    """Integer IDs for each built-in mutator (used by ``MutatorChain``)."""
+    """Integer IDs for each built-in mutator (used by `MutatorChain`)."""
 
     comptime BIT_FLIP: Int = 0
-    """``BitFlip``."""
+    """`BitFlip`."""
     comptime BYTE_SUBSTITUTION: Int = 1
-    """``ByteSubstitution``."""
+    """`ByteSubstitution`."""
     comptime BYTE_INSERTION: Int = 2
-    """``ByteInsertion``."""
+    """`ByteInsertion`."""
     comptime BYTE_DELETION: Int = 3
-    """``ByteDeletion``."""
+    """`ByteDeletion`."""
     comptime BLOCK_DUPLICATION: Int = 4
-    """``BlockDuplication``."""
+    """`BlockDuplication`."""
     comptime SPLICE: Int = 5
-    """``Splice``."""
+    """`Splice`."""
     comptime BOUNDARY_INT: Int = 6
-    """``BoundaryInt``."""
+    """`BoundaryInt`."""
     comptime DICTIONARY: Int = 7
-    """``DictionaryToken``; needs tokens, see ``with_dictionary``."""
+    """`DictionaryToken`; needs tokens, see `with_dictionary`."""
 
 
 # ── Concrete mutators ─────────────────────────────────────────────────────────
@@ -417,7 +416,7 @@ struct Splice:
         mut rng: Xoshiro256,
         mut dst: List[UInt8],
     ):
-        """Splice ``input`` with an entry of ``pool``, borrowing both.
+        """Splice `input` with an entry of `pool`, borrowing both.
 
         Args:
             input: The primary input bytes.
@@ -435,14 +434,14 @@ struct Splice:
         _replace(input[:head], head, head, other[tail:], dst)
 
     def mutate(self, input: Span[UInt8, _], mut rng: Xoshiro256) -> List[UInt8]:
-        """Splice ``input`` with one of the seeds given at construction.
+        """Splice `input` with one of the seeds given at construction.
 
         Args:
             input: The primary input bytes.
             rng:   PRNG state (advanced in-place).
 
         Returns:
-            A prefix of ``input`` followed by a suffix of another seed.
+            A prefix of `input` followed by a suffix of another seed.
         """
         var dst = List[UInt8]()
         Self.apply(input, self._pool, rng, dst)
@@ -505,7 +504,7 @@ struct BoundaryInt:
 struct DictionaryToken:
     """Insert a known token, or overwrite bytes with it.
 
-    Random bytes almost never spell ``"Content-Length"`` or ``"null"``. Giving
+    Random bytes almost never spell `"Content-Length"` or `"null"`. Giving
     the fuzzer the words of a format gets it past the first keyword check.
     """
 
@@ -517,11 +516,11 @@ struct DictionaryToken:
         mut rng: Xoshiro256,
         mut dst: List[UInt8],
     ):
-        """Place one of ``tokens`` at a random position.
+        """Place one of `tokens` at a random position.
 
         Args:
             input:  The input bytes to mutate.
-            tokens: Tokens to choose from; if empty, ``input`` is copied.
+            tokens: Tokens to choose from; if empty, `input` is copied.
             rng:    PRNG state (advanced in-place).
             dst:    Receives the result; its allocation is reused.
         """
@@ -541,15 +540,14 @@ struct DictionaryToken:
 struct MutatorChain(Copyable):
     """Picks one mutator per call by weight and applies it.
 
-    Example:
-        ```mojo
-        from mozz import MutatorChain, MutatorId
+    ```mojo
+    from mozz import MutatorChain, MutatorId
 
-        # Only ever flip bits or delete, three flips to each deletion.
-        var chain = MutatorChain(
-            [MutatorId.BIT_FLIP, MutatorId.BYTE_DELETION], [3, 1]
-        )
-        ```
+    # Only ever flip bits or delete, three flips to each deletion.
+    var chain = MutatorChain(
+        [MutatorId.BIT_FLIP, MutatorId.BYTE_DELETION], [3, 1]
+    )
+    ```
     """
 
     var _ids: List[Int]
@@ -567,10 +565,10 @@ struct MutatorChain(Copyable):
         """Construct a chain with the given mutator IDs and weights.
 
         Args:
-            ids:     List of ``MutatorId.*`` constants.
+            ids:     List of `MutatorId.*` constants.
             weights: Parallel list of integer weights, not all zero.
-            corpus:  Seeds for ``Splice`` when calling ``mutate`` directly.
-                ``fuzz()`` supplies its own corpus.
+            corpus:  Seeds for `Splice` when calling `mutate` directly.
+                `fuzz()` supplies its own corpus.
         """
         debug_assert(
             len(ids) == len(weights), "MutatorChain: one weight per mutator"
@@ -590,7 +588,7 @@ struct MutatorChain(Copyable):
         """Return this chain with a dictionary mutator added.
 
         Args:
-            tokens: Words of the input format, such as ``"GET "``.
+            tokens: Words of the input format, such as `"GET "`.
             weight: How often to use one, relative to the other mutators.
 
         Returns:
@@ -606,7 +604,7 @@ struct MutatorChain(Copyable):
         return self^
 
     def update_corpus(mut self, corpus: List[List[UInt8]]):
-        """Replace the seeds ``mutate`` splices from.
+        """Replace the seeds `mutate` splices from.
 
         Args:
             corpus: Updated corpus seeds.
@@ -621,11 +619,11 @@ struct MutatorChain(Copyable):
         mut rng: Xoshiro256,
         mut dst: List[UInt8],
     ):
-        """Pick a mutator by weighted draw and write its result to ``dst``.
+        """Pick a mutator by weighted draw and write its result to `dst`.
 
         Args:
             input: Input bytes to mutate.
-            pool:  Corpus that ``Splice`` borrows from.
+            pool:  Corpus that `Splice` borrows from.
             rng:   PRNG state (advanced in-place).
             dst:   Receives the result; its allocation is reused.
         """
@@ -663,7 +661,7 @@ struct MutatorChain(Copyable):
             rng:   PRNG state (advanced in-place).
 
         Returns:
-            Mutated bytes as a new ``List[UInt8]``.
+            Mutated bytes as a new `List[UInt8]`.
         """
         var dst = List[UInt8]()
         self.apply(input, self._snapshot, rng, dst)
@@ -671,19 +669,19 @@ struct MutatorChain(Copyable):
 
 
 def default_mutator() -> MutatorChain:
-    """Return the standard weighted mutator chain used by ``fuzz()``.
+    """Return the standard weighted mutator chain used by `fuzz()`.
 
     Default weights:
-    - ``BitFlip``: 30
-    - ``ByteSubstitution``: 25
-    - ``ByteInsertion``: 15
-    - ``ByteDeletion``: 10
-    - ``BlockDuplication``: 10
-    - ``Splice``: 5
-    - ``BoundaryInt``: 5
+    - `BitFlip`: 30
+    - `ByteSubstitution`: 25
+    - `ByteInsertion`: 15
+    - `ByteDeletion`: 10
+    - `BlockDuplication`: 10
+    - `Splice`: 5
+    - `BoundaryInt`: 5
 
     Returns:
-        A ``MutatorChain`` with the standard weights.
+        A `MutatorChain` with the standard weights.
     """
     var ids: List[Int] = [
         MutatorId.BIT_FLIP,

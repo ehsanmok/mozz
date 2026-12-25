@@ -10,7 +10,7 @@ def counted(count: Int, noun: String, plural: String = "") -> String:
     Args:
         count:  How many.
         noun:   What, in the singular.
-        plural: The plural; ``noun`` with an "s" if omitted.
+        plural: The plural; `noun` with an "s" if omitted.
 
     Returns:
         The text.
@@ -21,7 +21,7 @@ def counted(count: Int, noun: String, plural: String = "") -> String:
 
 
 trait _ShowsItself:
-    """Marks standard containers whose elements may not be ``Writable``."""
+    """Marks standard containers whose elements may not be `Writable`."""
 
     def _show(self) -> String:
         ...

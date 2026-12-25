@@ -1,6 +1,6 @@
 """Strategies: descriptions of what values to generate.
 
-Start from a basic one such as ``integers(0, 100)`` and combine:
+Start from a basic one such as `integers(0, 100)` and combine:
 
 ```mojo
 from mozz import forall, integers, lists
@@ -21,7 +21,7 @@ def sum_is_even(xs: List[Int]) -> Bool:
 
 Every strategy shrinks, including mapped, filtered and hand-written ones,
 because shrinking works on the random choices and not on the value. See
-``mozz.source``.
+`mozz.source`.
 """
 
 from std.builtin.rebind import downcast
@@ -42,7 +42,7 @@ comptime Generable = Movable & Deinitable
 trait Strategy(Deinitable, Movable):
     """Something that can generate values.
 
-    Implement ``draw`` to write your own. ``from_function`` is shorter when
+    Implement `draw` to write your own. `from_function` is shorter when
     there is nothing to configure.
     """
 
@@ -59,7 +59,7 @@ trait Strategy(Deinitable, Movable):
             The value.
 
         Raises:
-            Error: To reject the trial, as ``assume`` does.
+            Error: To reject the trial, as `assume` does.
         """
         ...
 
@@ -83,10 +83,10 @@ trait Strategy(Deinitable, Movable):
     def filter[
         Function: def(Self.Value) raises -> Bool
     ](deinit self, var f: Function) -> Filtered[Self, Function]:
-        """Keep only values that satisfy ``f``.
+        """Keep only values that satisfy `f`.
 
         Tries 100 values before giving up on the trial. Prefer building valid
-        values with ``map`` when few would pass.
+        values with `map` when few would pass.
 
         Parameters:
             Function: Type of the predicate.
@@ -120,7 +120,7 @@ trait Strategy(Deinitable, Movable):
 struct Mapped[S_: Strategy, U_: Generable, F_: def(var S_.Value) raises -> U_](
     Strategy
 ):
-    """Result of ``Strategy.map``.
+    """Result of `Strategy.map`.
 
     Parameters:
         S_: Source strategy.
@@ -154,7 +154,7 @@ struct Mapped[S_: Strategy, U_: Generable, F_: def(var S_.Value) raises -> U_](
 
 
 struct Filtered[S_: Strategy, F_: def(S_.Value) raises -> Bool](Strategy):
-    """Result of ``Strategy.filter``.
+    """Result of `Strategy.filter`.
 
     Parameters:
         S_: Source strategy.
@@ -197,7 +197,7 @@ struct Filtered[S_: Strategy, F_: def(S_.Value) raises -> Bool](Strategy):
 struct FlatMapped[
     S_: Strategy, T_: Strategy, F_: def(var S_.Value) raises -> T_
 ](Strategy):
-    """Result of ``Strategy.flat_map``.
+    """Result of `Strategy.flat_map`.
 
     Parameters:
         S_: Source strategy.
@@ -240,7 +240,7 @@ def _draw_integer[
 ](mut src: Source, low: Scalar[dtype], high: Scalar[dtype]) -> Scalar[
     dtype
 ] where dtype.is_integral():
-    """Draw from ``[low, high]``; shrinks toward 0, or the end nearest it.
+    """Draw from `[low, high]`; shrinks toward 0, or the end nearest it.
 
     A range with both signs uses two numbers, sign then magnitude, so that a
     negative value first tries to become positive and then shrinks in size.
@@ -296,7 +296,7 @@ struct Scalars[dtype: DType](Strategy) where dtype.is_integral():
 def integers(
     low: Int = Int.min, high: Int = Int.max
 ) raises -> Scalars[DType.int]:
-    """Generate ``Int`` values. They shrink toward 0, or the end nearest it.
+    """Generate `Int` values. They shrink toward 0, or the end nearest it.
 
     Args:
         low:  Smallest value.
@@ -317,7 +317,7 @@ def scalars[
     low: Scalar[dtype] = Scalar[dtype].min,
     high: Scalar[dtype] = Scalar[dtype].max,
 ) raises -> Scalars[dtype] where dtype.is_integral():
-    """Generate integers of a given width, such as ``scalars[DType.uint8]()``.
+    """Generate integers of a given width, such as `scalars[DType.uint8]()`.
 
     Parameters:
         dtype: Integer type.
@@ -338,7 +338,7 @@ def scalars[
 
 
 struct Booleans(Strategy):
-    """``True`` and ``False``."""
+    """`True` and `False`."""
 
     comptime Value = Bool
     """The type generated."""
@@ -355,7 +355,7 @@ struct Booleans(Strategy):
             src: Where to take random choices from.
 
         Returns:
-            ``True`` half the time.
+            `True` half the time.
 
         Raises:
             Error: Never.
@@ -364,7 +364,7 @@ struct Booleans(Strategy):
 
 
 def booleans() -> Booleans:
-    """Generate ``True`` and ``False``. Shrinks toward ``False``.
+    """Generate `True` and `False`. Shrinks toward `False`.
 
     Returns:
         A strategy.
@@ -426,7 +426,7 @@ struct Floats[dtype: DType](Strategy) where dtype.is_floating_point():
     def _draw_size(
         self, mut src: Source, near: Float64, far: Float64, negative: Bool
     ) -> Self.Value:
-        """Draw from ``[near, far]``, both at least 0."""
+        """Draw from `[near, far]`, both at least 0."""
         var kind = src.choose(7)
         if kind == 7:
             var special = self._special(src, near, far, negative)
@@ -618,7 +618,7 @@ comptime _WIDE_COUNT: UInt64 = 32 + 1 + 1920 + 61440 + 1048576
 
 
 def _wide_character(n: Int) -> Int:
-    """Map ``[0, _WIDE_COUNT)`` to code points outside printable ASCII.
+    """Map `[0, _WIDE_COUNT)` to code points outside printable ASCII.
 
     Control characters come first, then two-, three- and four-byte characters;
     surrogates are skipped.
@@ -634,7 +634,7 @@ def _wide_character(n: Int) -> Int:
 def text(
     alphabet: String = "", *, min_len: Int = 0, max_len: Int = 64
 ) raises -> Text:
-    """Generate strings. They shrink toward short runs of ``a``.
+    """Generate strings. They shrink toward short runs of `a`.
 
     Args:
         alphabet: Characters to use; empty means all of Unicode, mostly ASCII.
@@ -646,7 +646,7 @@ def text(
         A strategy.
 
     Raises:
-        Error: If ``min_len`` exceeds ``max_len``.
+        Error: If `min_len` exceeds `max_len`.
     """
     _check_lengths(min_len, max_len)
     return Text(alphabet, min_len, max_len)
@@ -689,9 +689,9 @@ struct Binary(Strategy):
 
 
 def binary(*, min_len: Int = 0, max_len: Int = 256) raises -> Binary:
-    """Generate ``List[UInt8]``. Shrinks toward short runs of zero.
+    """Generate `List[UInt8]`. Shrinks toward short runs of zero.
 
-    ``forall_bytes`` is faster when raw bytes are the only input.
+    `forall_bytes` is faster when raw bytes are the only input.
 
     Args:
         min_len: Fewest bytes.
@@ -701,7 +701,7 @@ def binary(*, min_len: Int = 0, max_len: Int = 256) raises -> Binary:
         A strategy.
 
     Raises:
-        Error: If ``min_len`` exceeds ``max_len``.
+        Error: If `min_len` exceeds `max_len`.
     """
     _check_lengths(min_len, max_len)
     return Binary(min_len, max_len)
@@ -774,7 +774,7 @@ def lists[
         A strategy.
 
     Raises:
-        Error: If ``min_len`` exceeds ``max_len``.
+        Error: If `min_len` exceeds `max_len`.
     """
     _check_lengths(min_len, max_len)
     return Lists[S](element^, min_len, max_len)
@@ -862,7 +862,7 @@ def dicts[
         A strategy.
 
     Raises:
-        Error: If ``min_len`` exceeds ``max_len``.
+        Error: If `min_len` exceeds `max_len`.
     """
     _check_lengths(min_len, max_len)
     return Dicts[K, V](keys^, values^, min_len, max_len)
@@ -890,7 +890,7 @@ struct Optionals[S_: Strategy](Strategy):
             src: Where to take random choices from.
 
         Returns:
-            ``None`` one time in four.
+            `None` one time in four.
 
         Raises:
             Error: Whatever the inner strategy raises.
@@ -901,7 +901,7 @@ struct Optionals[S_: Strategy](Strategy):
 
 
 def optionals[S: Strategy](var inner: S) -> Optionals[S]:
-    """Generate ``Optional`` values. Shrinks toward ``None``.
+    """Generate `Optional` values. Shrinks toward `None`.
 
     Parameters:
         S: Type of the inner strategy.
@@ -961,7 +961,7 @@ struct Tuples[*S_: Strategy](Strategy):
 
 
 def tuples[*S: Strategy](var *parts: *S) -> Tuples[*S]:
-    """Generate tuples, such as ``tuples(integers(), text())``.
+    """Generate tuples, such as `tuples(integers(), text())`.
 
     Parameters:
         S: Types of the strategies.
@@ -1018,7 +1018,7 @@ struct Just[T_: Copyable & Deinitable](Strategy):
 
 
 def just[T: Copyable & Deinitable](var value: T) -> Just[T]:
-    """Always generate ``value``.
+    """Always generate `value`.
 
     Parameters:
         T: Type of the value.

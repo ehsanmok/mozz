@@ -1,6 +1,6 @@
 """Finds the simplest tape that still makes a property fail.
 
-Shrinking never looks at the value. It edits the tape (see ``mozz.source``),
+Shrinking never looks at the value. It edits the tape (see `mozz.source`),
 runs the generator and the property again, and keeps the edit if the same
 failure comes back from a simpler tape. A tape is simpler if it is shorter, or
 equally long with a lower first difference.
@@ -15,7 +15,7 @@ from .source import REJECTED, Mirror, Source, TapeSpan
 
 
 comptime RETURNED_FALSE = "the property returned False"
-"""Failure message of a property that returned ``False``."""
+"""Failure message of a property that returned `False`."""
 
 comptime _TIME_LIMIT_NS = 20_000_000_000
 
@@ -26,7 +26,7 @@ struct Attempt(Movable):
     var failed: Bool
     """Whether the property failed."""
     var rejected: Bool
-    """Whether the trial was skipped by ``assume`` or a filter."""
+    """Whether the trial was skipped by `assume` or a filter."""
     var kind: OutcomeKind
     """How it failed."""
     var message: String
@@ -87,8 +87,8 @@ def attempt(
     Args:
         trial:  Draws a value and tests it.
         src:    Where the trial takes its choices from.
-        memory: Shared memory of ``Mirror.SIZE`` bytes to run the trial in a
-            forked child, or ``None`` to run it here.
+        memory: Shared memory of `Mirror.SIZE` bytes to run the trial in a
+            forked child, or `None` to run it here.
 
     Returns:
         What happened.
@@ -154,7 +154,7 @@ struct Shrinker(Movable):
         self._memory = memory^
 
     def run(mut self, trial: Some[def(mut Source) raises -> Bool]) raises:
-        """Improve ``best`` until nothing helps or the budget is spent.
+        """Improve `best` until nothing helps or the budget is spent.
 
         Args:
             trial: The failing trial.
@@ -237,7 +237,7 @@ struct Shrinker(Movable):
             count //= 2
 
     def _run_end(self, first: Int, count: Int) -> Int:
-        """Find where ``count`` regions side by side end; -1 if there are
+        """Find where `count` regions side by side end; -1 if there are
         fewer."""
         ref spans = self.best.src.spans
         var end = spans[first].end
@@ -323,7 +323,7 @@ struct Shrinker(Movable):
         trial: Some[def(mut Source) raises -> Bool],
         places: List[Int],
     ) raises:
-        """Search for the lowest value that fits all of ``places``."""
+        """Search for the lowest value that fits all of `places`."""
 
         def attempt_value(
             mut self_: Shrinker, value: UInt64
@@ -394,7 +394,7 @@ struct Shrinker(Movable):
     def _borrow(
         mut self, trial: Some[def(mut Source) raises -> Bool], i: Int
     ) raises:
-        """Lower number ``i`` and make up for it with the largest possible next
+        """Lower number `i` and make up for it with the largest possible next
         one, for values built from several numbers, such as high and low
         words."""
         for halve in [True, False]:

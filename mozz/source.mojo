@@ -1,12 +1,12 @@
 """Where generated values get their randomness, and how it is replayed.
 
-A generator asks a ``Source`` for bounded integers and builds a value from
+A generator asks a `Source` for bounded integers and builds a value from
 them. While a property passes, the numbers come straight from the PRNG. Once
 it fails, the same trial is repeated with every number written down. That
 recording is the *tape*: the generator turns the same tape into the same value.
 
 Shrinking edits the tape and runs the generator again. A smaller tape makes a
-simpler value, whatever ``map``, ``filter`` or custom code sits in between, and
+simpler value, whatever `map`, `filter` or custom code sits in between, and
 the result can only be something the generator could have produced.
 """
 
@@ -18,21 +18,21 @@ from .strategy import Strategy
 
 
 comptime REJECTED = "mozz: trial rejected"
-"""Message of the error that ``assume`` and exhausted filters raise."""
+"""Message of the error that `assume` and exhausted filters raise."""
 
 
 def assume(condition: Bool) raises:
-    """Skip this trial unless ``condition`` holds.
+    """Skip this trial unless `condition` holds.
 
     A skipped trial counts neither as a pass nor as a failure. If nearly every
-    trial is skipped, ``forall`` says so instead of passing quietly; build the
+    trial is skipped, `forall` says so instead of passing quietly; build the
     values you need with a strategy in that case.
 
     Args:
         condition: What the trial takes for granted.
 
     Raises:
-        Error: A marker that ``forall`` recognizes.
+        Error: A marker that `forall` recognizes.
     """
     if not condition:
         raise Error(REJECTED)
@@ -98,10 +98,10 @@ struct Mirror(ImplicitlyCopyable):
     """The memory; the caller keeps it alive."""
 
     def __init__(out self, memory: SharedMemory):
-        """Attach to ``memory`` and clear it.
+        """Attach to `memory` and clear it.
 
         Args:
-            memory: At least ``SIZE`` bytes.
+            memory: At least `SIZE` bytes.
         """
         self.memory = Pointer(to=memory).unsafe_origin_cast[
             ImmUntrackedOrigin
@@ -159,7 +159,7 @@ struct Mirror(ImplicitlyCopyable):
             self.memory[].store(2, UInt64(used + len(bytes)))
 
     def read_into(self, mut src: Source):
-        """Fill ``src`` with everything recorded.
+        """Fill `src` with everything recorded.
 
         Args:
             src: Receives the tape, spans and notes.
@@ -207,7 +207,7 @@ struct Source(Movable):
     var spans: List[TapeSpan]
     """Which part of the tape each piece of the value used."""
     var notes: List[String]
-    """Lines added by ``note``."""
+    """Lines added by `note`."""
     var _mode: _Mode
     var _input: List[UInt64]
     var _at: Int
@@ -239,7 +239,7 @@ struct Source(Movable):
         """Replay a tape.
 
         Numbers past the end read as 0 and numbers out of range are clamped,
-        so any tape produces a value. ``self.tape`` holds what was actually
+        so any tape produces a value. `self.tape` holds what was actually
         used.
 
         Args:
@@ -260,7 +260,7 @@ struct Source(Movable):
 
     @always_inline
     def choose(mut self, limit: UInt64) -> UInt64:
-        """Draw a number from 0 to ``limit``, both included.
+        """Draw a number from 0 to `limit`, both included.
 
         Shrinking lowers it, so give the simplest outcome the lowest number.
 
@@ -276,13 +276,13 @@ struct Source(Movable):
 
     @always_inline
     def choose_near(mut self, limit: UInt64) -> UInt64:
-        """Draw like ``choose``, but favor small numbers and both ends.
+        """Draw like `choose`, but favor small numbers and both ends.
 
         Args:
             limit: Largest result.
 
         Returns:
-            A number from 0 to ``limit``.
+            A number from 0 to `limit`.
         """
         if self._mode == _Mode.LIVE:
             return self._biased(limit)
@@ -362,7 +362,7 @@ struct Source(Movable):
     def choose_length(mut self, low: Int, high: Int) -> Int:
         """Pick how many elements to generate, before generating them.
 
-        The choice itself is not taped. Pass it to ``more``, which tapes a
+        The choice itself is not taped. Pass it to `more`, which tapes a
         yes-or-no answer per element so that shrinking can drop any of them.
 
         Args:
@@ -390,13 +390,13 @@ struct Source(Movable):
         """Whether to generate another element.
 
         Args:
-            length: Result of ``choose_length``.
+            length: Result of `choose_length`.
             have:   Elements generated so far.
             low:    Fewest elements.
             high:   Most elements.
 
         Returns:
-            ``True`` to generate one more.
+            `True` to generate one more.
         """
         if have < low:
             return True
@@ -411,13 +411,13 @@ struct Source(Movable):
     @always_inline
     def begin(mut self):
         """Start a part of the value that shrinking may drop or simplify as a
-        whole. Pair with ``end``."""
+        whole. Pair with `end`."""
         if self._mode != _Mode.LIVE:
             self._begin()
 
     @always_inline
     def end(mut self):
-        """Finish the part started by the last open ``begin``."""
+        """Finish the part started by the last open `begin`."""
         if self._mode != _Mode.LIVE:
             self._end()
 
@@ -448,7 +448,7 @@ struct Source(Movable):
                 self.spans[i].end = len(self.tape)
 
     def checkpoint(self) -> Tuple[Int, Int]:
-        """Remember the current position, for ``forget_since``.
+        """Remember the current position, for `forget_since`.
 
         Returns:
             An opaque position.
@@ -456,11 +456,11 @@ struct Source(Movable):
         return (len(self.tape), len(self.spans))
 
     def forget_since(mut self, checkpoint: Tuple[Int, Int]):
-        """Drop what was recorded since ``checkpoint``, such as a value that a
+        """Drop what was recorded since `checkpoint`, such as a value that a
         filter turned down.
 
         Args:
-            checkpoint: Result of ``checkpoint``.
+            checkpoint: Result of `checkpoint`.
         """
         if self._mode != _Mode.LIVE:
             self.tape.shrink(checkpoint[0])
@@ -507,7 +507,7 @@ def format_tape(tape: List[UInt64]) -> String:
         tape: Numbers to write.
 
     Returns:
-        Hexadecimal numbers joined by dots; ``-`` for an empty tape.
+        Hexadecimal numbers joined by dots; `-` for an empty tape.
     """
     if len(tape) == 0:
         return "-"
@@ -520,7 +520,7 @@ def format_tape(tape: List[UInt64]) -> String:
 
 
 def parse_tape(text: String) raises -> List[UInt64]:
-    """Read a tape written by ``format_tape``.
+    """Read a tape written by `format_tape`.
 
     Args:
         text: The text.

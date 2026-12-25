@@ -1,7 +1,7 @@
 """Shrink strategies that work on values.
 
-``forall`` already shrinks every strategy by itself (see ``mozz.shrink``), and
-that is the right choice for almost all tests. Pass a ``ShrinkStrategy`` when
+`forall` already shrinks every strategy by itself (see `mozz.shrink`), and
+that is the right choice for almost all tests. Pass a `ShrinkStrategy` when
 you want a particular kind of minimal value, or when only you know what
 "simpler" means:
 
@@ -40,9 +40,9 @@ from .strategy import Generable
 trait ShrinkStrategy(Deinitable, Movable):
     """Proposes simpler forms of a failing value.
 
-    ``forall`` tests the candidates in order, moves to the first one that still
+    `forall` tests the candidates in order, moves to the first one that still
     fails, and asks again. A strategy therefore must not lead back to a value
-    it came from. It does not decide what counts as a failure; ``forall`` does.
+    it came from. It does not decide what counts as a failure; `forall` does.
     """
 
     comptime Value: Generable
@@ -64,11 +64,11 @@ trait ShrinkStrategy(Deinitable, Movable):
 
 
 struct NeutralShrink[T: Copyable & Deinitable](ShrinkStrategy):
-    """Moves toward the neutral value: 0, ``False``, empty, ``None``.
+    """Moves toward the neutral value: 0, `False`, empty, `None`.
 
     Distances halve, so the search ends on the exact boundary. Structs shrink
     one field at a time, the first field first. This is also what
-    ``minimize_value`` uses.
+    `minimize_value` uses.
 
     Parameters:
         T: The type.
@@ -117,7 +117,7 @@ struct BoundaryShrink[T: Copyable & Deinitable](ShrinkStrategy):
         ), "BoundaryShrink works on integers"
 
     def shrink(self, value: Self.T) raises -> List[Self.T]:
-        """List the limits that rank before ``value``.
+        """List the limits that rank before `value`.
 
         Args:
             value: A value that fails.
@@ -166,7 +166,7 @@ struct RemoveElement[E: Copyable & Deinitable](ShrinkStrategy):
             value: A list that fails.
 
         Returns:
-            The empty list, then ``value`` without each half, each quarter, and
+            The empty list, then `value` without each half, each quarter, and
             so on down to single elements.
 
         Raises:
@@ -176,7 +176,7 @@ struct RemoveElement[E: Copyable & Deinitable](ShrinkStrategy):
 
 
 struct Composed[T: Copyable & Deinitable, *S: ShrinkStrategy](ShrinkStrategy):
-    """Result of ``compose_shrink``.
+    """Result of `compose_shrink`.
 
     Parameters:
         T: The struct.
@@ -192,7 +192,7 @@ struct Composed[T: Copyable & Deinitable, *S: ShrinkStrategy](ShrinkStrategy):
         self._parts = parts^
 
     def shrink(self, value: Self.T) raises -> List[Self.T]:
-        """List copies of ``value`` with one field simplified.
+        """List copies of `value` with one field simplified.
 
         Args:
             value: A value that fails.
@@ -252,8 +252,8 @@ def compose_shrink[
 def minimize_value[T: Copyable & Deinitable](value: T) -> List[T]:
     """List simpler forms of a value, derived from its type.
 
-    Handles numbers, ``Bool``, ``String``, ``List``, ``Optional`` and structs
-    of these, and calls ``minimize`` on types that are ``Fuzzable``. Anything
+    Handles numbers, `Bool`, `String`, `List`, `Optional` and structs
+    of these, and calls `minimize` on types that are `Fuzzable`. Anything
     else has no simpler form.
 
     Parameters:
@@ -309,7 +309,7 @@ def minimize_value[T: Copyable & Deinitable](value: T) -> List[T]:
 
 
 trait _Shrinks:
-    """Marks the containers ``minimize_value`` knows."""
+    """Marks the containers `minimize_value` knows."""
 
     def _simpler(self) -> List[Self]:
         ...
@@ -349,7 +349,7 @@ __extension Optional(_Shrinks):
 def _with_field[
     i: Int, T: Copyable & Deinitable, Field: Generable
 ](value: T, var field: Field) -> T:
-    """Copy a struct with field ``i`` replaced."""
+    """Copy a struct with field `i` replaced."""
     var out = value.copy()
     rebind[Field](reflect[T].field_ref[i](out)) = field^
     return out^

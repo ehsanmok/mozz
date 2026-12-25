@@ -1,24 +1,23 @@
 """Run code in a forked child so an abort does not end the caller.
 
-``raises`` covers errors a function chooses to report. A failed bounds check,
-``abort()`` or a segfault ends the whole process instead, and an infinite loop
-never ends it. ``run_isolated`` turns all of these into a value to inspect.
+`raises` covers errors a function chooses to report. A failed bounds check,
+`abort()` or a segfault ends the whole process instead, and an infinite loop
+never ends it. `run_isolated` turns all of these into a value to inspect.
 
 Only the calling thread exists in a forked child. Code that depends on worker
 threads, or on a GPU driver, started before the call can hang there.
 
-Example:
-    ```mojo
-    from mozz import run_isolated
-    from std.os import abort
+```mojo
+from mozz import run_isolated
+from std.os import abort
 
-    def risky() raises:
-        abort("boom")
+def risky() raises:
+    abort("boom")
 
-    def main() raises:
-        var outcome = run_isolated(risky, timeout_ms=1000)
-        print(outcome)  # aborted: ... boom
-    ```
+def main() raises:
+    var outcome = run_isolated(risky, timeout_ms=1000)
+    print(outcome)  # aborted: ... boom
+```
 """
 
 from std.atomic import Atomic
@@ -41,7 +40,7 @@ comptime _WNOHANG = 1
 
 
 struct SharedMemory(Movable):
-    """Anonymous memory that stays shared across ``fork()``.
+    """Anonymous memory that stays shared across `fork()`.
 
     Pages are committed on first touch, so a large size costs nothing until
     it is used.
@@ -53,7 +52,7 @@ struct SharedMemory(Movable):
     """Length in bytes."""
 
     def __init__(out self, size: Int) raises:
-        """Map ``size`` zeroed bytes.
+        """Map `size` zeroed bytes.
 
         Args:
             size: Number of bytes.
@@ -109,11 +108,11 @@ struct SharedMemory(Movable):
 
     @always_inline
     def write(self, offset: Int, data: ImmSpan[UInt8, _]):
-        """Copy ``data`` in at ``offset``.
+        """Copy `data` in at `offset`.
 
         Args:
-            offset: Byte offset; the caller keeps ``offset + len(data)``
-                within ``size``.
+            offset: Byte offset; the caller keeps `offset + len(data)`
+                within `size`.
             data:   Bytes to copy.
         """
         unsafe_memcpy(
@@ -123,7 +122,7 @@ struct SharedMemory(Movable):
         )
 
     def read(self, offset: Int, length: Int) -> List[UInt8]:
-        """Copy ``length`` bytes out from ``offset``.
+        """Copy `length` bytes out from `offset`.
 
         Args:
             offset: Byte offset.
@@ -146,7 +145,7 @@ struct SharedMemory(Movable):
 
 @fieldwise_init
 struct _WaitStatus(ImplicitlyCopyable):
-    """A decoded ``waitpid`` status."""
+    """A decoded `waitpid` status."""
 
     var done: Bool
     var raw: Int
@@ -286,7 +285,7 @@ struct OutcomeKind(Equatable, ImplicitlyCopyable, Writable):
     comptime TIMED_OUT = Self(3)
     """The call ran past its timeout and was killed."""
     comptime DEVICE = Self(4)
-    """Code on a GPU reported a failure; see ``mozz.gpu``."""
+    """Code on a GPU reported a failure; see `mozz.gpu`."""
 
     @doc_hidden
     def __init__(out self, value: Int):
@@ -323,7 +322,7 @@ struct OutcomeKind(Equatable, ImplicitlyCopyable, Writable):
 
 @fieldwise_init
 struct Outcome(Copyable, Writable):
-    """What happened to a call made with ``run_isolated``."""
+    """What happened to a call made with `run_isolated`."""
 
     var kind: OutcomeKind
     """How the call ended."""
@@ -366,9 +365,9 @@ def _abort_message(output: String, signal: Int) -> String:
 def run_isolated(
     f: Some[def() raises], *, timeout_ms: Int = 0
 ) raises -> Outcome:
-    """Call ``f`` in a forked child and report how it ended.
+    """Call `f` in a forked child and report how it ended.
 
-    Changes ``f`` makes to memory stay in the child.
+    Changes `f` makes to memory stay in the child.
 
     Args:
         f:          Function or closure to call.

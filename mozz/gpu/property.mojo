@@ -55,10 +55,10 @@ def forall[
     ```
 
     Parameters:
-        T:    Type of the value: numbers, ``Bool``, ``SIMD`` and structs of
-            these. Implement ``DeviceArbitrary`` for types with invariants.
+        T:    Type of the value: numbers, `Bool`, `SIMD` and structs of
+            these. Implement `DeviceArbitrary` for types with invariants.
         prop: The property. It runs on the device, so it cannot raise,
-            allocate, or use types the device lacks, such as ``Float64`` on
+            allocate, or use types the device lacks, such as `Float64` on
             Apple GPUs.
 
     Args:
@@ -334,7 +334,7 @@ struct _Probe[T: DeviceValue](Movable):
     def call[
         U: DeviceValue, //, f: def(Self.T) thin -> U
     ](mut self, value: Self.T) raises -> U:
-        """Call ``f(value)`` on the device."""
+        """Call `f(value)` on the device."""
         comptime assert (
             size_of[U]() <= Self._RESULT
         ), "mozz.gpu: results are limited to 256 bytes"

@@ -71,10 +71,10 @@ def fuzz[
             thread holds one in private memory.
 
     Args:
-        config: ``max_runs``, ``seed``, ``corpus_dir``, ``crash_dir``,
-            ``verbose``, ``report_file`` and ``minimize`` apply; the rest
+        config: `max_runs`, `seed`, `corpus_dir`, `crash_dir`,
+            `verbose`, `report_file` and `minimize` apply; the rest
             concern processes.
-        seeds:  Extra starting inputs, cut to ``size``.
+        seeds:  Extra starting inputs, cut to `size`.
         ctx:    Device to use; the default accelerator if omitted.
 
     Raises:
@@ -105,16 +105,16 @@ def run_fuzz[
     """Fuzz a function on a GPU and return what happened.
 
     Parameters:
-        target: The function; see ``fuzz``.
+        target: The function; see `fuzz`.
         size:   Longest input, in bytes.
 
     Args:
-        config: Run configuration; see ``fuzz``.
-        seeds:  Extra starting inputs, cut to ``size``.
+        config: Run configuration; see `fuzz`.
+        seeds:  Extra starting inputs, cut to `size`.
         ctx:    Device to use; the default accelerator if omitted.
 
     Returns:
-        Counts and every distinct failure. ``runs`` is rounded up to whole
+        Counts and every distinct failure. `runs` is rounded up to whole
         dispatches.
 
     Raises:
@@ -243,7 +243,7 @@ def replay[
         size:   Longest input, in bytes.
 
     Args:
-        path: A ``.bin`` file, or a directory of them.
+        path: A `.bin` file, or a directory of them.
         ctx:  Device to use; the default accelerator if omitted.
 
     Raises:
@@ -313,7 +313,7 @@ def _mutate[
     mut draws: Draws,
     mut out: Array[UInt8, size],
 ) -> Int:
-    """Copy a seed into ``out`` and change it one to eight times.
+    """Copy a seed into `out` and change it one to eight times.
 
     Runs on the device, and on the host to rebuild an input, so it must not
     depend on anything but its arguments.
@@ -476,7 +476,7 @@ struct _Runner(Movable):
         self.result = ctx.enqueue_create_buffer[DType.int32](1)
 
     def run[target: DeviceTarget](mut self, input: List[UInt8]) raises -> Int:
-        """Return what the target returns for ``input``."""
+        """Return what the target returns for `input`."""
         var length = min(len(input), self.size)
         with self.bytes.map_to_host() as host:
             for i in range(length):
