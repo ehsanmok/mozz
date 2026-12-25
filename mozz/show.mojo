@@ -4,6 +4,22 @@ from std.builtin.rebind import downcast
 from std.collections import Set
 
 
+def counted(count: Int, noun: String, plural: String = "") -> String:
+    """Write a count with its noun: "1 step", "2 steps".
+
+    Args:
+        count:  How many.
+        noun:   What, in the singular.
+        plural: The plural; ``noun`` with an "s" if omitted.
+
+    Returns:
+        The text.
+    """
+    if count == 1:
+        return "1 " + noun
+    return String(count, " ", plural if plural else noun + "s")
+
+
 trait _ShowsItself:
     """Marks standard containers whose elements may not be ``Writable``."""
 

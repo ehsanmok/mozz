@@ -24,6 +24,7 @@ from ..runner import (
     _save_crash,
     _update_saved,
 )
+from ..show import counted
 from .draws import Draws
 
 
@@ -84,10 +85,10 @@ def fuzz[
         return
     raise Error(
         "mozz: ",
-        len(report.crashes),
-        " distinct failure(s) found on the device in ",
-        report.runs,
-        " runs with seed ",
+        counted(len(report.crashes), "distinct failure"),
+        " found on the device in ",
+        counted(report.runs, "run"),
+        " with seed ",
         report.seed,
         "\n[mozz] ",
         report.crashes[0],

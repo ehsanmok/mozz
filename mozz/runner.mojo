@@ -50,6 +50,7 @@ from .isolate import (
 from .minimize import ddmin
 from .mutator import MutatorChain, default_mutator
 from .rng import _GAMMA, _mix64, Xoshiro256, resolve_seed
+from .show import counted
 
 
 comptime FuzzTarget = def(List[UInt8]) raises thin -> None
@@ -554,11 +555,23 @@ def _length_bucket(n: Int) -> UInt64:
     return UInt64(0) if n == 0 else UInt64(64 - count_leading_zeros(UInt64(n)))
 
 
+def _ends_with_mojo(text: Span[UInt8, _], end: Int) -> Bool:
+    """Return ``True`` if ``.mojo`` comes right before index ``end``."""
+    comptime suffix = ".mojo".as_bytes()
+    if end < len(suffix):
+        return False
+    for i in range(len(suffix)):
+        if text[end - len(suffix) + i] != suffix[i]:
+            return False
+    return True
+
+
 def _message_key(text: Span[UInt8, _]) -> UInt64:
     """Hash an error message with every number replaced by ``#``.
 
     "bad byte at 12" and "bad byte at 90" describe the same behavior, and
-    treating them as different would flood the corpus.
+    treating them as different would flood the corpus. Line numbers do matter:
+    two failed bounds checks in one file are two bugs, so ``.mojo:8:19`` stays.
 
     Args:
         text: Message bytes.
@@ -568,10 +581,23 @@ def _message_key(text: Span[UInt8, _]) -> UInt64:
     """
     var h: UInt64 = 0xCBF29CE484222325
     var in_number = False
-    for b in text:
+    var in_location = False
+    for i in range(len(text)):
+        var b = text[i]
         var is_digit = b >= 0x30 and b <= 0x39
+        if b == UInt8(ord(":")):
+            in_location = in_location or _ends_with_mojo(text, i)
+        elif in_location and is_digit:
+            h ^= UInt64(b)
+            h *= 0x100000001B3
+            continue
+        else:
+            in_location = False
         if is_digit and in_number:
             continue
+        if b == UInt8(ord("-")) and i + 1 < len(text):
+            if text[i + 1] >= 0x30 and text[i + 1] <= 0x39:
+                continue  # a sign belongs to its number
         in_number = is_digit
         h ^= UInt64(0x23 if is_digit else b)
         h *= 0x100000001B3
@@ -899,9 +925,29 @@ def _update_saved(mut crash: Crash, dir: String) raises:
 def _minimize_crash(
     target: Some[def(List[UInt8]) raises], mut crash: Crash, config: FuzzConfig
 ) raises:
-    """Shrink ``crash.input`` while it keeps failing the same way."""
+    """Shrink ``crash.input`` while it keeps failing the same way, then make
+    the message the one the smaller input gives."""
     if not crash.reproducible or len(crash.input) == 0:
         return
+    var before = len(crash.input)
+    _shrink_input(target, crash, config)
+    if len(crash.input) == before or crash.kind == OutcomeKind.TIMED_OUT:
+        return
+    if config.isolate:
+        var outcome = _run_one(target, crash.input, config.timeout_ms)
+        if outcome.kind == crash.kind:
+            crash.message = outcome.message
+        return
+    try:
+        target(crash.input)
+    except e:
+        crash.message = String(e)
+
+
+def _shrink_input(
+    target: Some[def(List[UInt8]) raises], mut crash: Crash, config: FuzzConfig
+) raises:
+    """Shrink ``crash.input`` while it keeps failing the same way."""
     var kind = crash.kind
     var key = _message_key(crash.message.as_bytes())
 
@@ -1082,10 +1128,10 @@ def fuzz(
         return
     var text = String(
         "mozz: ",
-        len(report.crashes),
-        " distinct crash(es) found in ",
-        report.runs,
-        " runs with seed ",
+        counted(len(report.crashes), "distinct crash", "distinct crashes"),
+        " found in ",
+        counted(report.runs, "run"),
+        " with seed ",
         report.seed,
     )
     if config.crash_dir:

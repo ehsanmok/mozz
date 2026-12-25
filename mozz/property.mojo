@@ -28,7 +28,7 @@ from .derive import arbitrary
 from .isolate import SharedMemory, run_isolated
 from .minimize import ddmin
 from .rng import Xoshiro256, resolve_seed
-from .show import show_value
+from .show import counted, show_value
 from .simplify import NeutralShrink, ShrinkStrategy
 from .shrink import RETURNED_FALSE, Attempt, Shrinker, attempt
 from .source import REJECTED, Mirror, Source, format_tape, parse_tape
@@ -320,7 +320,7 @@ def _forall_shrinking[
 
     var out = String(
         "mozz: property failed after ",
-        _trials(found.value().trials),
+        counted(found.value().trials, "trial"),
         "\n  value:    ",
         _indented(show_value(value)),
     )
@@ -328,7 +328,9 @@ def _forall_shrinking[
         out += String("\n  found as: ", _shortened(original))
     out += String("\n  error:    ", _indented(failure.message))
     if steps > 0:
-        out += String("\n  shrunk:   ", steps, " steps, ", runs, " runs")
+        out += String(
+            "\n  shrunk:   ", counted(steps, "step"), ", ", counted(runs, "run")
+        )
     out += String("\n  seed:     ", found.value().seed)
     # The value itself has no tape, so the replay starts from the original.
     raise Error(out, '\n  replay:   replay="', format_tape(tape), '"')
@@ -605,7 +607,9 @@ def _report(
         return _indented(StaticString("\n").join(shown.src.notes))
 
     var heading = String(label, ":").ascii_ljust(10)
-    var out = String("mozz: property failed after ", _trials(found.trials))
+    var out = String(
+        "mozz: property failed after ", counted(found.trials, "trial")
+    )
     if found.flaky:
         return String(
             out,
@@ -627,17 +631,16 @@ def _report(
     out += String("\n  error:    ", _indented(found.best.message))
     if found.steps > 0:
         out += String(
-            "\n  shrunk:   ", found.steps, " steps, ", found.runs, " runs"
+            "\n  shrunk:   ",
+            counted(found.steps, "step"),
+            ", ",
+            counted(found.runs, "run"),
         )
     out += String("\n  seed:     ", found.seed)
     out += String(
         '\n  replay:   replay="', format_tape(found.best.src.tape), '"'
     )
     return out^
-
-
-def _trials(count: Int) -> String:
-    return String(count, " trial" if count == 1 else " trials")
 
 
 def _indented(text: String) -> String:
@@ -886,13 +889,15 @@ def forall[
                     steps += 1
                     improved = True
                     break
-        var out = String("mozz: property failed after ", _trials(i + 1))
+        var out = String(
+            "mozz: property failed after ", counted(i + 1, "trial")
+        )
         out += String("\n  value:    ", show_value(value))
         if steps > 0:
             out += String("\n  found as: ", _shortened(show_value(original)))
         out += String("\n  error:    ", _indented(error.value()))
         if steps > 0:
-            out += String("\n  shrunk:   ", steps, " steps")
+            out += String("\n  shrunk:   ", counted(steps, "step"))
         raise Error(out, "\n  seed:     ", used)
 
 
@@ -951,7 +956,7 @@ def forall_bytes(
         var last = _failure(prop, minimal)
         raise Error(
             "mozz: forall_bytes failed after ",
-            _trials(i + 1),
+            counted(i + 1, "trial"),
             "\n  value:    ",
             _hex(minimal),
             " (",

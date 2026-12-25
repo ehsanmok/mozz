@@ -135,6 +135,29 @@ def test_numbers_do_not_split_crashes() raises:
     assert_equal(report.crashes[0].input, [UInt8(0xFF)])
 
 
+def two_bad_reads(data: List[UInt8]) raises:
+    if len(data) == 0:
+        raise Error("empty")
+    var table: List[Int] = [1, 2, 3]
+    if data[0] >= 0x80:
+        _ = table[Int(data[0])]
+    if data[0] == 0x01:
+        _ = table[-Int(data[0]) if len(data) == 1 else 5]
+
+
+def test_each_source_line_is_its_own_crash() raises:
+    # The second one also shows that a sign does not split a crash.
+    var report = run_fuzz(two_bad_reads, quiet(20_000, max_aborts=2_000))
+    assert_equal(len(report.crashes), 2)
+
+
+def test_message_matches_the_minimized_input() raises:
+    # `panics_on_ff` puts the length in its message.
+    for isolate in [True, False]:
+        var report = run_fuzz(panics_on_ff, quiet(isolate=isolate))
+        assert_equal(report.crashes[0].message, "panic: bad byte at 1")
+
+
 def test_isolation_does_not_change_results() raises:
     for seed in range(1, 6):
         _assert_same(
