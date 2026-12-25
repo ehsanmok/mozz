@@ -90,12 +90,20 @@ def test_fuzz() raises:
         ),
         seeds,
     )
-    # A function held in a variable now needs a wrapper.
+    # Held in a variable, a function is a pointer rather than its own type.
     var stored: FuzzTarget = _target
-    fuzz(
-        lambda (data: List[UInt8]) raises {var stored} -> None: stored(data),
-        FuzzConfig(max_runs=100, crash_dir="", verbose=False),
-    )
+    fuzz(stored, FuzzConfig(max_runs=100, crash_dir="", verbose=False))
+
+
+def _short(data: List[UInt8]) raises -> Bool:
+    return len(data) >= 2
+
+
+def test_functions_held_in_variables() raises:
+    var condition: def(List[UInt8]) raises thin -> Bool = _short
+    assert_equal(len(minimize_bytes([1, 2, 3, 4], condition)), 2)
+    with assert_raises(contains="forall_bytes failed"):
+        forall_bytes(condition, 64, 100, 1)
 
 
 def test_config_defaults() raises:

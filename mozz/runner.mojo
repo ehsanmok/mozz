@@ -1,24 +1,23 @@
 """The fuzzing loop, its configuration, and crash handling.
 
-``fuzz()`` mutates inputs, runs a target on them, and saves whatever breaks
+`fuzz()` mutates inputs, runs a target on them, and saves whatever breaks
 it. An error the target raises is a normal rejection unless its text looks
 like a failed assertion. An abort, a segfault or a hang is always a crash.
 
 By default the target runs in a forked child. The child runs the whole
 campaign and keeps its progress in shared memory, so isolation costs one
-``fork()`` per run plus one per process-ending crash, not one per input.
+`fork()` per run plus one per process-ending crash, not one per input.
 
-Example:
-    ```mojo
-    from mozz import FuzzConfig, fuzz
+```mojo
+from mozz import FuzzConfig, fuzz
 
-    def target(data: List[UInt8]) raises:
-        if len(data) > 3 and data[0] == 0x7F:
-            raise Error("bad magic")
+def target(data: List[UInt8]) raises:
+    if len(data) > 3 and data[0] == 0x7F:
+        raise Error("bad magic")
 
-    def main() raises:
-        fuzz(target, FuzzConfig(max_runs=100_000, seed=42))
-    ```
+def main() raises:
+    fuzz(target, FuzzConfig(max_runs=100_000, seed=42))
+```
 """
 
 from std.bit import count_leading_zeros
@@ -54,7 +53,7 @@ from .show import counted
 
 
 comptime FuzzTarget = def(List[UInt8]) raises thin -> None
-"""A plain function that can be fuzzed. ``fuzz()`` also accepts closures."""
+"""A plain function that can be fuzzed. `fuzz()` also accepts closures."""
 
 
 # ── Configuration ─────────────────────────────────────────────────────────────
@@ -80,20 +79,20 @@ struct FuzzConfig(Copyable):
     """Also write the final report to this file."""
     var timeout_ms: Int
     """Treat an input that runs longer than this as a hang; 0 never does.
-    Needs ``isolate``."""
+    Needs `isolate`."""
     var isolate: Bool
     """Run the target in a forked child, so aborts and hangs are caught. The
     child's own output is hidden. Turn it off to see prints from the target, or
     for a target that relies on threads or a GPU driver started before
-    ``fuzz()`` or must change memory the caller can see."""
+    `fuzz()` or must change memory the caller can see."""
     var workers: Int
     """Number of processes to fuzz with. Each has its own seed and corpus and
-    a share of ``max_runs``. Needs ``isolate``."""
+    a share of `max_runs`. Needs `isolate`."""
     var minimize: Bool
     """Shrink each distinct crash before saving it."""
     var max_aborts: Int
     """Stop a worker after this many process-ending crashes, each of which
-    costs a new ``fork()``."""
+    costs a new `fork()`."""
     var mutator: MutatorChain
     """How inputs are changed."""
 
@@ -115,7 +114,7 @@ struct FuzzConfig(Copyable):
         dictionary: List[String] = List[String](),
         var mutator: MutatorChain = default_mutator(),
     ):
-        """Create a ``FuzzConfig``.
+        """Create a `FuzzConfig`.
 
         Args:
             max_runs:      Number of inputs to try.
@@ -167,7 +166,7 @@ struct Crash(Copyable, Writable):
     var path: String
     """Where the input was saved; empty if it was not."""
     var reproducible: Bool
-    """Whether the input fails on its own. ``False`` means the failure needed
+    """Whether the input fails on its own. `False` means the failure needed
     state left behind by earlier inputs."""
 
     @doc_hidden
@@ -211,7 +210,7 @@ struct Crash(Copyable, Writable):
 def write_bytes_literal(
     mut writer: Some[Writer], data: List[UInt8], limit: Int = 64
 ):
-    """Write bytes as text where printable and ``\\xNN`` elsewhere.
+    """Write bytes as text where printable and `\\xNN` elsewhere.
 
     Args:
         writer: Destination.
@@ -253,7 +252,7 @@ struct FuzzReport(Copyable, Writable):
     var seconds: Float64
     """Wall time of the campaign, without minimization."""
     var stopped_early: Bool
-    """Whether ``max_aborts`` ended the run."""
+    """Whether `max_aborts` ended the run."""
 
     @doc_hidden
     def __init__(out self, seed: UInt64):
@@ -460,7 +459,7 @@ def _run_campaign[
     """Run inputs until the campaign ends or the journal fills up.
 
     Parameters:
-        shared: Whether this is a forked child reporting through ``link``.
+        shared: Whether this is a forked child reporting through `link`.
 
     Returns:
         Whether every run is done.
@@ -556,7 +555,7 @@ def _length_bucket(n: Int) -> UInt64:
 
 
 def _ends_with_mojo(text: Span[UInt8, _], end: Int) -> Bool:
-    """Return ``True`` if ``.mojo`` comes right before index ``end``."""
+    """Return `True` if `.mojo` comes right before index `end`."""
     comptime suffix = ".mojo".as_bytes()
     if end < len(suffix):
         return False
@@ -567,11 +566,11 @@ def _ends_with_mojo(text: Span[UInt8, _], end: Int) -> Bool:
 
 
 def _message_key(text: Span[UInt8, _]) -> UInt64:
-    """Hash an error message with every number replaced by ``#``.
+    """Hash an error message with every number replaced by `#`.
 
     "bad byte at 12" and "bad byte at 90" describe the same behavior, and
     treating them as different would flood the corpus. Line numbers do matter:
-    two failed bounds checks in one file are two bugs, so ``.mojo:8:19`` stays.
+    two failed bounds checks in one file are two bugs, so `.mojo:8:19` stays.
 
     Args:
         text: Message bytes.
@@ -605,13 +604,13 @@ def _message_key(text: Span[UInt8, _]) -> UInt64:
 
 
 def _is_crash(msg: String) -> Bool:
-    """Return ``True`` if a raised error reads like a failed assertion.
+    """Return `True` if a raised error reads like a failed assertion.
 
     Args:
         msg: Error message to classify.
 
     Returns:
-        ``True`` if the message contains a crash marker substring.
+        `True` if the message contains a crash marker substring.
     """
     var lower = msg.lower()
     for marker in [
@@ -665,7 +664,7 @@ def _launch(
     mut link: _Link,
     progress: _Progress,
 ) raises:
-    """Fork a child that continues ``state``."""
+    """Fork a child that continues `state`."""
     link.memory.store(_W_JOURNAL, 0)
     link.memory.store(_W_PHASE, _PHASE_ENGINE)
     link.memory.store(_W_RUN, UInt64(state.next_run))
@@ -724,7 +723,7 @@ def _collect(
     code: Int,
     hung: Bool,
 ) raises:
-    """Bring ``state`` up to date after a child ended, recording its crash."""
+    """Bring `state` up to date after a child ended, recording its crash."""
     _drain_journal(link, state, config)
     state.report.ok = Int(link.memory.load(_W_OK))
     state.report.rejections = Int(link.memory.load(_W_REJECTED))
@@ -790,7 +789,7 @@ def _run_one(
 
 
 def _nothing() raises:
-    """Do nothing; names ``run_isolated``'s return type."""
+    """Do nothing; names `run_isolated`'s return type."""
     pass
 
 
@@ -861,7 +860,7 @@ def _supervise(
 
 
 def _is_hung(mut link: _Link, timeout_ms: Int) -> Bool:
-    """Whether one input has been running for ``timeout_ms``."""
+    """Whether one input has been running for `timeout_ms`."""
     var now = Int(perf_counter_ns())
     var run = link.memory.load(_W_RUN)
     if run != link.watched_run:
@@ -925,7 +924,7 @@ def _update_saved(mut crash: Crash, dir: String) raises:
 def _minimize_crash(
     target: Some[def(List[UInt8]) raises], mut crash: Crash, config: FuzzConfig
 ) raises:
-    """Shrink ``crash.input`` while it keeps failing the same way, then make
+    """Shrink `crash.input` while it keeps failing the same way, then make
     the message the one the smaller input gives."""
     if not crash.reproducible or len(crash.input) == 0:
         return
@@ -947,7 +946,7 @@ def _minimize_crash(
 def _shrink_input(
     target: Some[def(List[UInt8]) raises], mut crash: Crash, config: FuzzConfig
 ) raises:
-    """Shrink ``crash.input`` while it keeps failing the same way."""
+    """Shrink `crash.input` while it keeps failing the same way."""
     var kind = crash.kind
     var key = _message_key(crash.message.as_bytes())
 
@@ -1011,7 +1010,7 @@ def run_fuzz(
     config: FuzzConfig = FuzzConfig(),
     seeds: List[List[UInt8]] = List[List[UInt8]](),
 ) raises -> FuzzReport:
-    """Fuzz ``target`` and return what happened, without raising on crashes.
+    """Fuzz `target` and return what happened, without raising on crashes.
 
     Args:
         target: Function or closure to fuzz.
@@ -1107,12 +1106,12 @@ def fuzz(
     config: FuzzConfig = FuzzConfig(),
     seeds: List[List[UInt8]] = List[List[UInt8]](),
 ) raises:
-    """Fuzz ``target`` and raise if it crashed.
+    """Fuzz `target` and raise if it crashed.
 
     Each step picks a seed, mutates it and runs the target. An input joins the
     corpus when it produces an error message not seen before (numbers aside)
     or is accepted at a new length. Crashes are grouped by message, minimized
-    and saved to ``config.crash_dir``.
+    and saved to `config.crash_dir`.
 
     Args:
         target: Function or closure to fuzz. It should raise on bad input;
@@ -1139,21 +1138,43 @@ def fuzz(
     raise Error(text, "\n[mozz] ", report.crashes[0])
 
 
+def fuzz(
+    target: FuzzTarget,
+    config: FuzzConfig = FuzzConfig(),
+    seeds: List[List[UInt8]] = List[List[UInt8]](),
+) raises:
+    """Fuzz a function held in a variable; see the other overload.
+
+    Args:
+        target: Function to fuzz.
+        config: Run configuration.
+        seeds:  Extra starting inputs.
+
+    Raises:
+        Error: If any crashes are found, with the first one described.
+    """
+
+    def call(data: List[UInt8]) raises {var target}:
+        target(data)
+
+    fuzz(call, config, seeds)
+
+
 def replay(
     target: Some[def(List[UInt8]) raises], path: String, timeout_ms: Int = 0
 ) raises:
-    """Run ``target`` on saved inputs and raise if any still crashes.
+    """Run `target` on saved inputs and raise if any still crashes.
 
     Point it at one file to reproduce a crash, or at a directory to run it as
     a regression suite. Each input runs in its own child process.
 
     Args:
         target:     Function or closure the inputs were found with.
-        path:       A ``.bin`` file, or a directory of them.
+        path:       A `.bin` file, or a directory of them.
         timeout_ms: Treat an input that runs longer than this as a hang.
 
     Raises:
-        Error: If ``path`` does not exist, or listing every input that still
+        Error: If `path` does not exist, or listing every input that still
             crashes.
     """
     var files: List[String]

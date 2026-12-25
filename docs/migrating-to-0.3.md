@@ -11,24 +11,7 @@ Most 0.2 code compiles and runs unchanged. Raise the version in `pixi.toml` to `
 
 ## What may need a change
 
-**A target held in a variable.** Passing a function by name works as before. A value of type `FuzzTarget` needs a wrapper:
-
-```mojo
-from mozz import FuzzConfig, FuzzTarget, fuzz
-
-
-def parse(data: List[UInt8]) raises:
-    if len(data) == 0:
-        raise Error("empty")
-
-
-def main() raises:
-    var target: FuzzTarget = parse
-    fuzz(
-        lambda (data: List[UInt8]) raises {var target} -> None: target(data),
-        FuzzConfig(crash_dir="", verbose=False),
-    )
-```
+**A typed property held in a variable.** Passing functions by name works as before, and so does a stored `FuzzTarget`. A stored `prop` for `forall[T](prop, gen, minimize)` needs a wrapper: `lambda (v: T) raises {var prop} -> Bool: prop(v)`.
 
 **Targets run in a child process.** Their output is hidden, and changes they make to your variables are lost. Set `isolate=False` to get the old behavior.
 

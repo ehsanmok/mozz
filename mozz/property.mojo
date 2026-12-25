@@ -1,22 +1,21 @@
-"""Property-based testing: ``forall`` and its relatives.
+"""Property-based testing: `forall` and its relatives.
 
-A property is a function that takes a value and returns ``True``, or raises
-nothing, for every valid value. ``forall`` looks for a value that breaks it and
+A property is a function that takes a value and returns `True`, or raises
+nothing, for every valid value. `forall` looks for a value that breaks it and
 reduces that value to the simplest one that still does.
 
-Example:
-    ```mojo
-    from mozz import forall, integers, lists
+```mojo
+from mozz import forall, integers, lists
 
-    def reversing_twice_changes_nothing(xs: List[Int]) -> Bool:
-        var ys = xs.copy()
-        ys.reverse()
-        ys.reverse()
-        return ys == xs
+def reversing_twice_changes_nothing(xs: List[Int]) -> Bool:
+    var ys = xs.copy()
+    ys.reverse()
+    ys.reverse()
+    return ys == xs
 
-    def main() raises:
-        forall(lists(integers()), reversing_twice_changes_nothing)
-    ```
+def main() raises:
+    forall(lists(integers()), reversing_twice_changes_nothing)
+```
 """
 
 from std.builtin.rebind import downcast
@@ -58,15 +57,15 @@ def forall[
         S: Type of the strategy.
 
     Args:
-        strategy:    What values to generate, such as ``integers(0, 100)``.
-        prop:        The property. Returning ``False`` or raising is a failure;
-            ``assume`` skips a value.
+        strategy:    What values to generate, such as `integers(0, 100)`.
+        prop:        The property. Returning `False` or raising is a failure;
+            `assume` skips a value.
         trials:      How many values to test.
         seed:        PRNG seed; 0 picks one, which a failure report shows.
         examples:    Values to test first, every time.
         max_shrinks: Most candidates to run while simplifying a failure, which
             also stops after 20 seconds.
-        replay:      Run only this one value, given by the ``replay`` line of a
+        replay:      Run only this one value, given by the `replay` line of a
             failure report.
         regressions: File that remembers failures. Its values are tested first
             and new failures are added. Check it in with the tests.
@@ -128,11 +127,11 @@ def forall[
     ```
 
     Parameters:
-        T: The type. See ``mozz.derive`` for what is supported.
+        T: The type. See `mozz.derive` for what is supported.
 
     Args:
-        prop:        The property. Returning ``False`` or raising is a failure;
-            ``assume`` skips a value.
+        prop:        The property. Returning `False` or raising is a failure;
+            `assume` skips a value.
         trials:      How many values to test.
         seed:        PRNG seed; 0 picks one, which a failure report shows.
         examples:    Values to test first, every time.
@@ -398,11 +397,11 @@ def run_trials(
     isolate: Bool = False,
     label: String = "value",
 ) raises:
-    """Run a test that draws its own choices; ``forall`` is built on this.
+    """Run a test that draws its own choices; `forall` is built on this.
 
     Args:
         trial:       Draws what it needs and returns whether the test passed.
-        show:        Draws the same and describes it with ``src.note``. Its
+        show:        Draws the same and describes it with `src.note`. Its
             result and errors are ignored.
         trials:      How many times to run.
         seed:        PRNG seed; 0 picks one.
@@ -531,7 +530,7 @@ def _run_live(
     trials: Int,
     mut state: _Progress,
 ) raises -> Optional[Error]:
-    """Run trials until one fails, leaving its generator state in ``state``."""
+    """Run trials until one fails, leaving its generator state in `state`."""
     var src = Source(state.rng)
     while state.passed < trials and not state.exhausted(trials):
         state.rng = src.rng
@@ -551,7 +550,7 @@ def _run_live_isolated(
     trials: Int,
     mut state: _Progress,
 ) raises -> Optional[Error]:
-    """Like ``_run_live``, in one child that notes each trial's start."""
+    """Like `_run_live`, in one child that notes each trial's start."""
     var memory = SharedMemory(64)
     var start = state.rng
 
@@ -820,7 +819,7 @@ def distribution[
         One line per kind, most common first.
 
     Raises:
-        Error: Whatever the strategy or ``classify`` raises.
+        Error: Whatever the strategy or `classify` raises.
     """
     var counts = Dict[String, Int]()
     for value in sample(strategy, trials, seed=seed):
@@ -852,14 +851,14 @@ def forall[
 ) raises:
     """Test a property with your own generator and minimizer.
 
-    This is the 0.2 form. ``forall[T](prop)`` and strategies need neither
+    This is the 0.2 form. `forall[T](prop)` and strategies need neither
     function.
 
     Parameters:
         T: Type of the generated value.
 
     Args:
-        prop:        The property. Returning ``False`` or raising is a failure.
+        prop:        The property. Returning `False` or raising is a failure.
         gen:         Generates a value.
         minimize_fn: Lists simpler forms of a value, best first. It is called
             again on the first one that still fails.
@@ -905,7 +904,7 @@ def forall[
 def _failure[
     T: Movable & Deinitable
 ](prop: Some[def(T) raises -> Bool], value: T) -> Optional[String]:
-    """Return the error if ``prop`` fails on ``value``."""
+    """Return the error if `prop` fails on `value`."""
     try:
         if prop(value):
             return None
@@ -925,11 +924,11 @@ def forall_bytes(
 ) raises:
     """Test a property on uniformly random bytes, as fast as possible.
 
-    For inputs that have structure, ``fuzz`` with a few valid seeds gets much
+    For inputs that have structure, `fuzz` with a few valid seeds gets much
     further than random bytes.
 
     Args:
-        prop:    The property. Returning ``False`` or raising is a failure.
+        prop:    The property. Returning `False` or raising is a failure.
         max_len: Longest input, in bytes.
         trials:  How many inputs to test.
         seed:    PRNG seed; 0 picks one, which a failure report shows.
@@ -971,13 +970,13 @@ def forall_bytes(
 
 
 def _hex(data: List[UInt8]) -> String:
-    """Encode ``data`` as a lowercase hex string.
+    """Encode `data` as a lowercase hex string.
 
     Args:
         data: Bytes to encode.
 
     Returns:
-        Hex string, e.g. ``"0a1bff"``.
+        Hex string, e.g. `"0a1bff"`.
     """
     comptime HEX = "0123456789abcdef"
     var out = String(capacity_bytes=len(data) * 2)
@@ -985,3 +984,27 @@ def _hex(data: List[UInt8]) -> String:
         out += HEX[byte=Int(b >> 4)]
         out += HEX[byte=Int(b & 0xF)]
     return out^
+
+
+def forall_bytes(
+    prop: def(List[UInt8]) raises thin -> Bool,
+    max_len: Int = 1_024,
+    trials: Int = 1_000,
+    seed: UInt64 = 0,
+) raises:
+    """Test a function held in a variable; see the other overload.
+
+    Args:
+        prop:    The property.
+        max_len: Longest input, in bytes.
+        trials:  How many inputs to test.
+        seed:    PRNG seed; 0 picks one.
+
+    Raises:
+        Error: If the property fails, with the shortest failing input in hex.
+    """
+
+    def call(data: List[UInt8]) raises {var prop} -> Bool:
+        return prop(data)
+
+    forall_bytes(call, max_len, trials, seed)
