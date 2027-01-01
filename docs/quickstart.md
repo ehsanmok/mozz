@@ -27,7 +27,7 @@ mozz = ">=0.3.0,<0.4"
 pixi install
 ```
 
-mozz needs Mojo 1.3 or later and installs nothing else. It runs on Linux and macOS.
+mozz needs Mojo 1.3 or later, and installs one small Mojo package, [`libc`](https://github.com/magmalake/libc.mojo). It runs on Linux and macOS.
 
 For the development version, add `preview = ["pixi-build"]` under `[workspace]` and depend on the repository:
 

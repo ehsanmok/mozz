@@ -20,6 +20,7 @@ def main() raises:
 ```
 """
 
+import libc
 from std.atomic import Atomic
 from std.ffi import c_int, external_call
 from std.memory import unsafe_memcpy
@@ -62,22 +63,17 @@ struct SharedMemory(Movable):
         comptime ANONYMOUS = 0x1000 if CompilationTarget.is_macos() else 0x20
         comptime SHARED = 1
         comptime READ_WRITE = 3
-        var address = external_call["mmap", Int](
-            Int(0),
-            size,
-            c_int(READ_WRITE),
-            c_int(SHARED | ANONYMOUS),
-            c_int(-1),
-            Int(0),
+        var mapping = libc.mmap(
+            UInt(size), READ_WRITE, c_int(SHARED | ANONYMOUS), -1, 0
         )
-        if address == -1 or address == 0:
+        if Int(mapping) == -1 or Int(mapping) == 0:
             raise Error("mozz: could not map ", size, " bytes of shared memory")
-        self.ptr = SharedPointer(unsafe_from_address=address)
+        self.ptr = mapping.unsafe_bitcast[UInt8]()
         self.size = size
 
     def __deinit__(deinit self):
         """Unmap the memory."""
-        _ = external_call["munmap", c_int](Int(self.ptr), self.size)
+        _ = libc.munmap(self.ptr, UInt(self.size))
 
     @always_inline
     def load(self, word: Int) -> UInt64:
@@ -160,7 +156,7 @@ struct _WaitStatus(ImplicitlyCopyable):
 
 def _fork() raises -> Int:
     """Fork; returns 0 in the child and the child's pid in the parent."""
-    var pid = Int(external_call["fork", c_int]())
+    var pid = Int(libc.fork())
     if pid < 0:
         raise Error("mozz: fork() failed; is the process limit reached?")
     if pid == 0:
@@ -181,9 +177,7 @@ def _skip_crash_reports():
     # Linux takes a limit of 1 to mean "none", even for piped core handlers.
     comptime CORE_FILE_SIZE = 4
     var limit: Array[UInt64, 2] = [1, 1]
-    _ = external_call["setrlimit", c_int](
-        c_int(CORE_FILE_SIZE), limit.unsafe_ptr()
-    )
+    _ = libc.setrlimit(CORE_FILE_SIZE, limit.unsafe_ptr())
     comptime if CompilationTarget.is_macos():
         comptime CRASH_MASK = 1 << 10
         comptime EXCEPTION_DEFAULT = 1
@@ -198,17 +192,13 @@ def _skip_crash_reports():
 
 def _exit_child(code: Int):
     """End a child at once, without the parent's exit handlers."""
-    external_call["_exit", NoneType](c_int(code))
+    libc._exit(c_int(code))
 
 
 def _poll_child(pid: Int) raises -> _WaitStatus:
     """Check on a child without waiting for it."""
     var status = c_int(0)
-    var got = Int(
-        external_call["waitpid", c_int](
-            c_int(pid), Pointer(to=status), c_int(_WNOHANG)
-        )
-    )
+    var got = Int(libc.waitpid(c_int(pid), Pointer(to=status), _WNOHANG))
     if got == pid:
         return _WaitStatus(True, Int(status))
     if got < 0:
@@ -231,7 +221,7 @@ def _wait_child(pid: Int) raises -> _WaitStatus:
 
 def _kill_child(pid: Int) raises -> _WaitStatus:
     """Kill a child and collect it."""
-    _ = external_call["kill", c_int](c_int(pid), c_int(_SIGKILL))
+    _ = libc.kill(c_int(pid), _SIGKILL)
     return _wait_child(pid)
 
 
@@ -244,11 +234,11 @@ def _pause_child(pid: Int) raises -> _WaitStatus:
     comptime WUNTRACED = 2
     comptime STOPPED = 0x7F
     comptime SIGSTOP = 17 if CompilationTarget.is_macos() else 19
-    _ = external_call["kill", c_int](c_int(pid), c_int(SIGSTOP))
+    _ = libc.kill(c_int(pid), c_int(SIGSTOP))
     while True:
         var status = c_int(0)
         var got = Int(
-            external_call["waitpid", c_int](
+            libc.waitpid(
                 c_int(pid), Pointer(to=status), c_int(_WNOHANG | WUNTRACED)
             )
         )
@@ -262,7 +252,7 @@ def _pause_child(pid: Int) raises -> _WaitStatus:
 def _resume_child(pid: Int):
     """Continue a child stopped by `_pause_child`."""
     comptime SIGCONT = 19 if CompilationTarget.is_macos() else 18
-    _ = external_call["kill", c_int](c_int(pid), c_int(SIGCONT))
+    _ = libc.kill(c_int(pid), c_int(SIGCONT))
 
 
 def _silence_output():
@@ -271,13 +261,11 @@ def _silence_output():
     Every abort prints its message and a stack trace. The report shows them
     once per distinct crash instead.
     """
-    # creat() rather than open(), whose variadic signature differs by caller.
-    var path: Array[UInt8, 10] = [47, 100, 101, 118, 47, 110, 117, 108, 108, 0]
-    var fd = external_call["creat", c_int](path.unsafe_ptr(), c_int(0o644))
+    var fd = libc.creat("/dev/null".as_c_string_span(), 0o644)
     if fd >= 0:
-        _ = external_call["dup2", c_int](fd, c_int(1))
-        _ = external_call["dup2", c_int](fd, c_int(2))
-        _ = external_call["close", c_int](fd)
+        _ = libc.dup2(fd, 1)
+        _ = libc.dup2(fd, 2)
+        _ = libc.close(fd)
 
 
 def _signal_name(signal: Int) -> String:
