@@ -28,6 +28,30 @@ def test_mapping_next_to_libc() raises:
     assert_equal(shared.load(0), 7)
 
 
+def test_captured_output_next_to_libc() raises:
+    """`run_isolated` and `libc` both read from a pipe they wait for."""
+
+    def body() raises:
+        print("from the child")
+
+    var outcome = run_isolated(body)
+    assert_true("from the child" in outcome.output)
+
+    var ends: Array[c_int, 2] = [-1, -1]
+    assert_equal(libc.pipe(ends.unsafe_ptr()), 0)
+    var sent: Array[UInt8, 1] = [42]
+    assert_equal(libc.write(ends[1], sent.unsafe_ptr(), 1), 1)
+    comptime POLL_IN = 1
+    # struct pollfd { int fd; short events; short revents; }
+    var request = UInt64(UInt32(ends[0])) | (UInt64(POLL_IN) << 32)
+    assert_equal(libc.poll(Pointer(to=request), 1, 1000), 1)
+    var received: Array[UInt8, 1] = [0]
+    assert_equal(libc.read(ends[0], received.unsafe_ptr(), 1), 1)
+    assert_equal(received[0], 42)
+    _ = libc.close(ends[0])
+    _ = libc.close(ends[1])
+
+
 def test_children_next_to_std() raises:
     """`run_isolated` and `std.subprocess` both start and collect children."""
 

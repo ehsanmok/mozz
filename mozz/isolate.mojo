@@ -409,14 +409,14 @@ def run_isolated(
     """
     var shared = SharedMemory(_MESSAGE_CAP + 16)
     var ends = Array[c_int, 2](fill=0)
-    if external_call["pipe", c_int](ends.unsafe_ptr()) != 0:
+    if libc.pipe(ends.unsafe_ptr()) != 0:
         raise Error("mozz: could not create a pipe")
     var pid = _fork()
     if pid == 0:
-        _ = external_call["dup2", c_int](ends[1], c_int(1))
-        _ = external_call["dup2", c_int](ends[1], c_int(2))
-        _ = external_call["close", c_int](ends[0])
-        _ = external_call["close", c_int](ends[1])
+        _ = libc.dup2(ends[1], 1)
+        _ = libc.dup2(ends[1], 2)
+        _ = libc.close(ends[0])
+        _ = libc.close(ends[1])
         try:
             f()
             shared.store(0, 1)
@@ -428,10 +428,10 @@ def run_isolated(
             shared.store(0, 2)
         _exit_child(0)
 
-    _ = external_call["close", c_int](ends[1])
+    _ = libc.close(ends[1])
     var captured = List[UInt8]()
     var ended = _wait_for_result(ends[0], pid, timeout_ms, captured)
-    _ = external_call["close", c_int](ends[0])
+    _ = libc.close(ends[0])
     var status = ended[0]
     var timed_out = ended[1]
     var output = String(from_utf8_lossy=captured)
@@ -503,9 +503,7 @@ def _poll_pipe(fd: c_int, wait_ms: Int) -> Bool:
     comptime POLL_IN = 1
     # struct pollfd { int fd; short events; short revents; }
     var request = UInt64(UInt32(fd)) | (UInt64(POLL_IN) << 32)
-    var ready = external_call["poll", c_int](
-        Pointer(to=request), UInt(1), c_int(wait_ms)
-    )
+    var ready = libc.poll(Pointer(to=request), 1, c_int(wait_ms))
     return ready > 0
 
 
@@ -513,7 +511,7 @@ def _read_chunk(
     fd: c_int, mut chunk: List[UInt8], mut captured: List[UInt8]
 ) -> Bool:
     """Read once from a pipe; returns whether it is still open."""
-    var got = external_call["read", Int](fd, chunk.unsafe_ptr(), len(chunk))
+    var got = Int(libc.read(fd, chunk.unsafe_ptr(), UInt(len(chunk))))
     if got <= 0:
         return False
     if len(captured) < (1 << 20):
